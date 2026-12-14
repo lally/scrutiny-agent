@@ -4,6 +4,8 @@
 #include <spdlog/spdlog.h>
 
 #include <chrono>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -13,6 +15,7 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -224,6 +227,52 @@ std::optional<std::string> findXcodeIndexStore(const std::string& container,
     return best;
 }
 
+bool hasJavaProject(const std::string& workspacePath) {
+    const auto has = [](const fs::path& dir) {
+        for (const char* f : {"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle",
+                              "settings.gradle.kts", ".classpath"})
+            if (isFile(dir / f)) return true;
+        return false;
+    };
+    if (has(workspacePath)) return true;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(workspacePath, ec))
+        if (e.is_directory(ec) && has(e.path())) return true;
+    return false;
+}
+
+std::string javaDataDir(const std::string& workspacePath, int& lockFd) {
+    std::string ws = workspacePath;
+    while (ws.size() > 1 && ws.back() == '/') ws.pop_back();
+    const char* xdg = std::getenv("XDG_CACHE_HOME");
+    const char* home = std::getenv("HOME");
+    fs::path root;
+    if (xdg != nullptr && *xdg == '/') root = xdg;
+    else if (home != nullptr && *home != '\0') root = fs::path(home) / ".cache";
+    else root = fs::temp_directory_path();
+    // FNV-1a: the name must be the same in every build, which
+    // std::hash does not promise.
+    std::uint64_t h = 1469598103934665603ULL;
+    for (const unsigned char c : ws) { h ^= c; h *= 1099511628211ULL; }
+    char hex[17];
+    std::snprintf(hex, sizeof hex, "%016llx", static_cast<unsigned long long>(h));
+    const fs::path base = root / "scrutiny" / "jdtls" / (fs::path(ws).filename().string() + "-" + hex);
+    lockFd = -1;
+    std::error_code ec;
+    fs::create_directories(base.parent_path(), ec);
+    for (int n = 1; n <= 64; ++n) {
+        const std::string dir = n == 1 ? base.string() : base.string() + "-" + std::to_string(n);
+        const int fd = ::open((dir + ".lock").c_str(), O_RDWR | O_CREAT, 0600);
+        if (fd < 0) return dir;  // not writable: jdtls will say so
+        if (::flock(fd, LOCK_EX | LOCK_NB) == 0) {
+            lockFd = fd;
+            return dir;
+        }
+        ::close(fd);
+    }
+    return base.string() + "-" + std::to_string(::getpid());
+}
+
 WorkspaceInfo prepareWorkspace(const std::string& workspacePath, Language language,
                                int generateTimeoutSeconds) {
     WorkspaceInfo info;
@@ -338,6 +387,24 @@ WorkspaceInfo prepareWorkspace(const std::string& workspacePath, Language langua
                 "Xcode project without an index: build it once in Xcode (Cmd+B) so DerivedData holds "
                 "Index.noindex/DataStore for " + fs::path(*container).filename().string() +
                 "; Scrutiny hands that index to sourcekit-lsp the next time the server starts.");
+        }
+        break;
+    }
+    case Language::Java: {
+        // No compiling into the checkout's target/ or bin/: navigation
+        // works from the sources. No resource filters either: jdtls
+        // stores them in a .project it writes at the project root, even
+        // when serverArguments keeps the other Eclipse files out.
+        info.initializationOptions = nlohmann::json{{"settings", {{"java", {
+            {"autobuild", {{"enabled", false}}},
+            {"project", {{"resourceFilters", nlohmann::json::array()}}}}}}}};
+        if (hasJavaProject(workspacePath)) {
+            info.source = "package";
+            info.crossFileCapable = true;
+        } else {
+            info.notes.push_back(
+                "No pom.xml, build.gradle or .classpath at the workspace root or one level down: jdtls "
+                "guesses the source folders and knows no dependencies, so answers may be missing.");
         }
         break;
     }

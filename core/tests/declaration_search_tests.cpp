@@ -99,6 +99,28 @@ void testOtherLanguageRanks() {
     CHECK(declarationRank(Language::Python, "    async def run(self):", "run") == 2, "py async def");
     CHECK(declarationRank(Language::Python, "LIMIT = 5", "LIMIT") == 1, "py module constant");
     CHECK(declarationRank(Language::Python, "    x = run()", "run") == 0, "py call");
+    CHECK(declarationRank(Language::Java, "public final class Widget<T> extends Base {", "Widget") == 3, "java class");
+    CHECK(declarationRank(Language::Java, "public @interface Widget {", "Widget") == 3, "java annotation type");
+    CHECK(declarationRank(Language::Java, "record Widget(int a) {}", "Widget") == 3, "java record");
+    CHECK(declarationRank(Language::Java, "    public static <T> List<T> load(final String path) throws IOException {", "load") == 2, "java method");
+    CHECK(declarationRank(Language::Java, "    Widget(int a) {", "Widget") == 0, "java a bare constructor is the class rule's job");
+    CHECK(declarationRank(Language::Java, "    public Widget(int a) {", "Widget") == 2, "java constructor");
+    CHECK(declarationRank(Language::Java, "    int size();", "size") == 2, "java interface method");
+    CHECK(declarationRank(Language::Java, "    return load(path);", "load") == 0, "java return call");
+    CHECK(declarationRank(Language::Java, "    x = load(path);", "load") == 0, "java assigned call");
+    CHECK(declarationRank(Language::Java, "    load(path);", "load") == 0, "java statement call");
+    CHECK(declarationRank(Language::Java, "    new Widget(1);", "Widget") == 0, "java new");
+    CHECK(declarationRank(Language::Java, "    private final Map<String, List<Integer>> index = new HashMap<>();", "index") == 1, "java field");
+    CHECK(declarationRank(Language::Java, "    void f(final String token) {", "token") == 1, "java parameter");
+    CHECK(declarationRank(Language::Java, "    for (Option option : options) {", "option") == 1, "java loop variable");
+    CHECK(declarationRank(Language::Java, "    private String getLongPrefix(final String token) {", "String") == 0, "java a type in use is not a declaration");
+    CHECK(declarationRank(Language::Java, "        final String t = x;", "String") == 0, "java nor in a local");
+    CHECK(declarationRank(Language::Java, "import java.util.List;", "List") == 0, "java import");
+    CHECK(declarationRank(Language::Java, "        // Should return a String, not null.", "String") == 0, "java comment");
+    CHECK(declarationRank(Language::Java, "     * the class Widget, if any", "Widget") == 0, "java doc comment");
+    CHECK(declarationRank(Language::Java, "  int " + std::string(1000000, 'x') + " foo(x);", "foo") == 0,
+          "a huge generated line is skipped, not a stack overflow");
+    CHECK(declarationRank(Language::Java, "    return token;", "token") == 0, "java return");
     CHECK(declarationRank(Language::Go, "type Server struct {", "Server") == 3, "go type");
     CHECK(declarationRank(Language::Go, "func (s *Server) Start() error {", "Start") == 2, "go method");
     CHECK(declarationRank(Language::Go, "func NewServer() *Server {", "NewServer") == 2, "go func");

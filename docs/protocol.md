@@ -550,7 +550,10 @@ fails `LSP_FAILED`.
 Language enum (`GRCLanguage`), used by both the query methods and the
 tunnel: `1` rust (rust-analyzer), `2` python (pylsp), `3` javascript /
 `4` typescript (typescript-language-server --stdio), `5` go (gopls),
-`6` cpp / `7` c (clangd), `8` swift (sourcekit-lsp).
+`6` cpp / `7` c (clangd), `8` swift (sourcekit-lsp), `9` java (jdtls;
+the agent gives it a data directory per workspace under
+`~/.cache/scrutiny/jdtls`). An agent that predates a language answers
+as if its server were not installed.
 
 | Method | Extra params | Result |
 | --- | --- | --- |

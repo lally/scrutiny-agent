@@ -37,7 +37,8 @@ enum class Language {
     Go,
     Cpp,
     C,
-    Swift
+    Swift,
+    Java
 };
 
 struct LanguageServerConfig {
@@ -227,6 +228,13 @@ public:
     void foldingRangeAsync(const std::string& fileUri,
                            FoldingRangeCallback callback);
 
+    /// Command-line arguments the server for `lang` always needs in
+    /// `workspacePath` (what `start()` passes, less what
+    /// `prepareWorkspace` discovers). `lockFd`: see `javaDataDir`, -1
+    /// when the server has no data directory. Close it after the spawn.
+    static std::vector<std::string> serverArguments(Language lang, const std::string& workspacePath,
+                                                    int& lockFd);
+
     // Accessors
     Language language() const { return language_; }
 
@@ -309,6 +317,13 @@ private:
     std::atomic<long long> startedAtMs_{0};
     std::atomic<long long> lastIndexingActivityMs_{0};
     std::atomic<bool> gaveUpWarming_{false};
+    /// jdtls answers requests while it is still importing the project,
+    /// from whatever it knows so far: a references query then returns
+    /// the open file's own uses, which is neither empty nor right. It
+    /// says when it is done (`language/status` "ServiceReady"); until
+    /// then a query waits. False only for a Java server that has not.
+    std::atomic<bool> projectReady_{true};
+    void waitForProject();
     void noteIndexingActivity();
     /// Server -> client requests (they carry BOTH "id" and "method",
     /// and the id may be a string). Unanswered, sourcekit-lsp never

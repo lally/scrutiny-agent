@@ -4,7 +4,10 @@
 // and generation is disabled (timeout 0) so cmake is never invoked.
 #include "lsp/LSPClient.hpp"
 #include "lsp/LSPWorkspace.hpp"
+#include "lsp/Process.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <unistd.h>
@@ -12,6 +15,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -200,6 +204,56 @@ void testPrepareWorkspaceReportsWhatIsMissing() {
     CHECK(j["source"] == "found" && j["compileCommandsDir"].is_string() && j["indexStorePath"].is_null(),
           "JSON shape");
 }
+
+void testJavaWorkspace() {
+    TempDir cache;
+    ::setenv("XDG_CACHE_HOME", cache.path.c_str(), 1);
+    TempDir t;
+    auto loose = prepareWorkspace(t.path.string(), Language::Java, 0);
+    CHECK(!loose.crossFileCapable && loose.notes.size() == 1, "no build file is explained");
+    CHECK(loose.initializationOptions["settings"]["java"]["autobuild"]["enabled"] == false,
+          "jdtls must not compile into the checkout");
+    CHECK(loose.initializationOptions["settings"]["java"]["project"]["resourceFilters"] == nlohmann::json::array(),
+          "a resource filter makes jdtls write .project into the checkout");
+    fs::create_directories(t.path / "server");
+    std::ofstream(t.path / "server" / "pom.xml") << "<project/>";
+    auto maven = prepareWorkspace(t.path.string(), Language::Java, 0);
+    CHECK(maven.crossFileCapable && maven.source == "package" && maven.notes.empty(), "a module one level down counts");
+
+    int first = -1, second = -1, other = -1;
+    const std::string dir = javaDataDir("/a/app", first);
+    CHECK(dir.starts_with(cache.path.string()) && first >= 0, "under the cache root, locked");
+    CHECK(javaDataDir("/a/app/", second) == dir + "-2", "a second server of one clone gets its own");
+    CHECK(!javaDataDir("/b/app", other).starts_with(dir), "clones of one name do not share");
+    ::close(first);
+    ::close(second);
+    ::close(other);
+    CHECK(LSPClient::serverArguments(Language::Java, "/a/app", first) == (std::vector<std::string>{
+              "--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false", "-data", dir}),
+          "the first directory again once its server is gone, no project files in the checkout");
+    ::close(first);
+    CHECK(LSPClient::serverArguments(Language::TypeScript, "/a", first) ==
+              (std::vector<std::string>{"--stdio"}) && first == -1, "ts args");
+}
+
+// A server that dies is noticed: what waits on it is told, and writing
+// to it fails instead of looking sent.
+void testProcessExitIsNoticed() {
+    Process p("/bin/sh", {"-c", "exit 3"}, "/tmp");
+    std::atomic<bool> exited{false};
+    p.setExitCallback([&] { exited = true; });
+    CHECK(p.start() || !p.isRunning(), "spawned");
+    for (int i = 0; i < 200 && p.isRunning(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(!p.isRunning() && !p.write("x"), "a dead process takes no writes");
+    p.stop();
+
+    Process live("/bin/cat", {}, "/tmp");
+    std::atomic<bool> told{false};
+    live.setExitCallback([&] { told = true; });
+    CHECK(live.start() && live.isRunning() && live.write("x"), "a live one does");
+    live.stop();
+    CHECK(!told, "stop() is not an exit");
+}
 }  // namespace
 
 int main() {
@@ -211,6 +265,8 @@ int main() {
     testXcodeContainerAndPlist();
     testFindXcodeIndexStore();
     testPrepareWorkspaceReportsWhatIsMissing();
+    testJavaWorkspace();
+    testProcessExitIsNoticed();
     if (g_failures == 0) { std::cout << "lsp_workspace_tests: all passed" << std::endl; return 0; }
     std::cerr << "lsp_workspace_tests: " << g_failures << " failure(s)" << std::endl;
     return 1;

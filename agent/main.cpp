@@ -3194,7 +3194,8 @@ void handleFsChmod(const Responder& rsp, const json& params) {
 struct LspSession {
     GRCLSPClient* client = nullptr;
     std::mutex mu;                             // one in-flight req / session
-    std::map<std::string, int32_t> versions;   // file_uri -> last version
+    struct Doc { int32_t version; std::string content; };
+    std::map<std::string, Doc> docs;           // file_uri -> last one sent
 };
 
 std::mutex g_lspMu;
@@ -3241,6 +3242,10 @@ std::string lspInstallHint(int32_t lang) {
     case GRC_LANG_JAVASCRIPT:
     case GRC_LANG_TYPESCRIPT:
         return "install typescript-language-server (`npm install -g typescript typescript-language-server`)";
+    case GRC_LANG_JAVA:
+        return "install the Eclipse JDT language server so that `jdtls` is on the PATH "
+               "(https://github.com/eclipse-jdtls/eclipse.jdt.ls; `brew install jdtls`), and the "
+               "Java it needs (21 or newer for current releases)";
     default:
         return "no language server is configured for this language";
     }
@@ -3251,7 +3256,21 @@ LspSession* lspSessionFor(const std::string& workspace, int32_t lang,
     const std::string key = workspace + "\x1f" + std::to_string(lang);
     std::lock_guard<std::mutex> g(g_lspMu);
     auto it = g_lspSessions.find(key);
-    if (it != g_lspSessions.end()) return it->second.get();
+    if (it != g_lspSessions.end()) {
+        LspSession* dead = it->second.get();
+        if (grc_lsp_client_is_ready(dead->client)) return dead;
+        // The server exited. Start another in the same session (other
+        // lanes may hold the pointer); its requests have already failed,
+        // so this lock is not a wait. Destroying first frees what the
+        // old one held, such as a Java data directory.
+        std::lock_guard<std::mutex> sg(dead->mu);
+        if (logOn(LogLevel::Warn) && dead->client != nullptr)
+            logWrite(LogLevel::Warn, "lsp server exited, restarting lang=" +
+                     std::to_string(lang) + " ws='" + workspace + "'");
+        grc_lsp_client_destroy(dead->client);
+        dead->client = nullptr;
+        dead->docs.clear();
+    }
 
     // Resolve the configured server path up front: it is the single
     // most useful datum when "why did LSP fail?" -- include it both in
@@ -3284,10 +3303,13 @@ LspSession* lspSessionFor(const std::string& workspace, int32_t lang,
             logWrite(LogLevel::Error, "lsp session start FAILED " + errMsg);
         return nullptr;
     }
-    auto session = std::make_unique<LspSession>();
-    session->client = client;
-    LspSession* ptr = session.get();
-    g_lspSessions.emplace(key, std::move(session));
+    auto& slot = g_lspSessions[key];
+    if (!slot) slot = std::make_unique<LspSession>();
+    LspSession* ptr = slot.get();
+    {
+        std::lock_guard<std::mutex> sg(ptr->mu);
+        ptr->client = client;
+    }
     if (logOn(LogLevel::Info))
         logWrite(LogLevel::Info, "lsp session ready lang=" +
                  std::to_string(lang) + " server='" + serverPath +
@@ -3299,14 +3321,16 @@ LspSession* lspSessionFor(const std::string& workspace, int32_t lang,
 // did_change). Caller holds session->mu.
 void lspSyncDoc(LspSession* s, const std::string& uri,
                 const std::string& languageId, const std::string& content) {
-    auto vit = s->versions.find(uri);
-    if (vit == s->versions.end()) {
-        s->versions[uri] = 1;
+    auto it = s->docs.find(uri);
+    if (it == s->docs.end()) {
+        s->docs[uri] = {1, content};
         grc_lsp_client_did_open(s->client, uri.c_str(), languageId.c_str(),
                                 1, content.c_str());
-    } else {
-        int32_t v = ++vit->second;
-        grc_lsp_client_did_change(s->client, uri.c_str(), v, content.c_str());
+    } else if (it->second.content != content) {
+        // Only a real edit: every query carries the file, and a server
+        // reparses on each change (jdtls also drops Javadoc from hovers).
+        it->second.content = content;
+        grc_lsp_client_did_change(s->client, uri.c_str(), ++it->second.version, content.c_str());
     }
 }
 
@@ -3853,16 +3877,20 @@ void handleTunnelOpen(const Responder& rsp, const json& p) {
                   "language server not installed: " + serverPath);
         return;
     }
-    // Per-server args, mirroring LSPClient::getServerConfig.
     std::vector<std::string> args;
-    if (lang == GRC_LANG_TYPESCRIPT || lang == GRC_LANG_JAVASCRIPT)
-        args.push_back("--stdio");
+    int dataDirLock = -1;
+    if (char* raw = grc_language_server_args_json(static_cast<GRCLanguage>(lang), ws.c_str(),
+                                                  &dataDirLock)) {
+        args = json::parse(raw).get<std::vector<std::string>>();
+        grc_free_string(raw);
+    }
 
     // in[1] -> parent writes; out[0] -> parent reads. All parent-held
     // ends are CLOEXEC immediately so concurrently forked children
     // (git, askpass) can't hold a tunnel pipe open past our close.
     int inPipe[2] = {-1, -1}, outPipe[2] = {-1, -1};
     if (cloexecPipe(inPipe) != 0 || cloexecPipe(outPipe) != 0) {
+        if (dataDirLock >= 0) ::close(dataDirLock);
         rsp.error(kInternal, "pipe() failed: " +
                                  std::string(std::strerror(errno)));
         return;
@@ -3874,6 +3902,7 @@ void handleTunnelOpen(const Responder& rsp, const json& p) {
     if (pid < 0) {
         for (int fd : {inPipe[0], inPipe[1], outPipe[0], outPipe[1]})
             ::close(fd);
+        if (dataDirLock >= 0) ::close(dataDirLock);
         rsp.error(kInternal, "fork() failed: " +
                                  std::string(std::strerror(errno)));
         return;
@@ -3892,6 +3921,7 @@ void handleTunnelOpen(const Responder& rsp, const json& p) {
         ::execv(serverPath.c_str(), argv.data());
         _exit(127);
     }
+    if (dataDirLock >= 0) ::close(dataDirLock);  // the server has it now
     ::close(inPipe[0]);
     ::close(outPipe[1]);
 
@@ -5123,11 +5153,11 @@ void addHelloFacts(json& hello) {
 }
 
 void handleMetaCapabilities(const Responder& rsp, const json&) {
-    // GRCLanguage in GitReviewCore.h goes UNKNOWN(0) -> SWIFT(8); we
+    // GRCLanguage in GitReviewCore.h goes UNKNOWN(0) -> JAVA(9); we
     // skip UNKNOWN. Hardcoded bound mirrors the enum to avoid an
     // unspecified C-API count.
     json lspBinaries = json::array();
-    for (int i = 1; i <= static_cast<int>(GRC_LANG_SWIFT); ++i) {
+    for (int i = 1; i <= static_cast<int>(GRC_LANG_JAVA); ++i) {
         char* p = grc_language_server_path(static_cast<GRCLanguage>(i));
         if (p != nullptr) { lspBinaries.push_back(std::string(p)); grc_free_string(p); }
     }
@@ -5968,6 +5998,9 @@ int main(int argc, char** argv) {
     // Kill + join every LSP tunnel (their reader threads enqueue final
     // lsp.tunnelClosed frames, so this must precede the writer stop).
     shutdownTunnels();
+    // End the language servers rather than leave them to notice: jdtls
+    // keeps its JVM for half a minute after its stdin closes.
+    for (auto& [key, session] : g_lspSessions) grc_lsp_client_destroy(session->client);
     g_dirWatcher.stop();
     g_writer.stop();
     return 0;

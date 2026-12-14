@@ -34,6 +34,10 @@ public:
 
     // I/O
     void setOutputCallback(OutputCallback callback);
+
+    /// Called once, on the read thread, when the process ends by itself
+    /// (not through stop()). Set before start().
+    void setExitCallback(std::function<void()> callback);
     bool write(const std::string& data);
 
     // Process info

@@ -60,10 +60,12 @@ matches a configured scrutiny-agent host needs no entry."
     ((go-mode go-ts-mode) . 5)
     ((c++-mode c++-ts-mode) . 6)
     ((c-mode c-ts-mode) . 7)
-    ((swift-mode swift-ts-mode) . 8))
+    ((swift-mode swift-ts-mode) . 8)
+    ((java-mode java-ts-mode) . 9))
   "Major modes mapped to protocol language ints (docs/protocol.md).
 The agent resolves each int to a server on the remote: rust-analyzer,
-pylsp, typescript-language-server, gopls, clangd, sourcekit-lsp."
+pylsp, typescript-language-server, gopls, clangd, sourcekit-lsp,
+jdtls."
   :type '(alist :key-type (repeat symbol) :value-type integer))
 
 (defun scrutiny-agent-eglot--language (mode)

@@ -90,6 +90,23 @@ std::optional<std::string> findXcodeIndexStore(const std::string& container,
 /// Exposed for tests.
 std::optional<std::string> workspacePathFromInfoPlist(const std::string& plistXml);
 
+/// Java: the directory jdtls keeps its project model and index in
+/// (`-data`), private to one clone and outside it: Eclipse refuses a
+/// project that contains its own workspace. Under $XDG_CACHE_HOME or
+/// ~/.cache, so a restart is warm. jdtls does not lock the directory
+/// itself, and two servers in one corrupt it, so this does. `lockFd` is
+/// an flock on an inheritable descriptor: spawn the server, then close
+/// it here, and the lock lasts exactly as long as the server does. (A
+/// JVM outlives a lost connection by half a minute, so a lock held by
+/// the caller would let a quick reconnect in.) When another server
+/// (the agent's tunnel beside its queries, a second connection to the
+/// host) has the first directory, the next free one is returned.
+std::string javaDataDir(const std::string& workspacePath, int& lockFd);
+
+/// Java: whether the root or a directory one level down has a Maven,
+/// Gradle or Eclipse project file.
+bool hasJavaProject(const std::string& workspacePath);
+
 /// Run the whole discovery for a language, optionally generating a
 /// compile database (runs cmake; bounded by `generateTimeoutSeconds`,
 /// 0 disables generation). Never throws; everything it could not do

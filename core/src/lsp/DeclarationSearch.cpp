@@ -63,7 +63,7 @@ bool startsWithKeyword(const std::string& line, std::initializer_list<const char
 struct Rule {
     std::regex re;
     int rank;
-    enum Extra { None, NotForwardDecl, CFunctionDef, CVariableDef } extra = None;
+    enum Extra { None, NotForwardDecl, NotInComment, CFunctionDef, CVariableDef } extra = None;
 };
 
 std::string sub(const std::string& pattern, const std::string& name) {
@@ -125,6 +125,15 @@ std::vector<Rule> rulesFor(Language language, const std::string& name) {
         r.push_back(rule(R"(^\s*(?:(?:export|static|async|public|private|protected|readonly|get|set|override)\s+)*<NAME>\s*\([^)]*\)\s*(?::[^{;]+)?\{)", name, 2));
         r.push_back(rule(R"(\b(?:const|let|var)\s+<NAME>\b)", name, 1));
         break;
+    case Language::Java:
+        r.push_back(rule(R"(\b(?:class|interface|enum|record)\s+<NAME>\b)", name, 3, Rule::NotInComment));
+        // A method or constructor: what precedes the name is modifiers,
+        // annotations and a type, never `return`/`new` or an operator.
+        r.push_back(rule(R"(^\s*(?!return\b|new\b|throw\b|else\b|assert\b|yield\b)(?:[\w<>\[\],.?&@]+\s+)+<NAME>\s*\([^;]*$)", name, 2, Rule::NotInComment));
+        r.push_back(rule(R"(^\s*(?!return\b|new\b|throw\b|else\b|assert\b|yield\b)(?:[\w<>\[\],.?&@]+\s+)+<NAME>\s*\([^)]*\)[^={}]*;)", name, 2, Rule::NotInComment));
+        // A field, local or parameter: the name follows its type.
+        r.push_back(rule(R"((?:^|[\s(,])(?!(?:return|new|throw|else|assert|yield|package|import|extends|implements|final|static|public|private|protected|abstract|instanceof|case)\s)[A-Za-z_$][\w$.]*(?:<[^()]*>)?(?:\[\])*(?:\.\.\.)?\s+<NAME>\s*(?:=(?!=)|;|,|\)|:))", name, 1, Rule::NotInComment));
+        break;
     default:
         r.push_back(rule(R"(\b(?:class|struct|enum|interface|trait|object|record|type|typealias|module|namespace|protocol|actor|union)\s+<NAME>\b)", name, 3));
         r.push_back(rule(R"(\b(?:def|fn|func|function|fun|sub|proc|method|defp|defmacro)\s+<NAME>\b)", name, 2));
@@ -140,6 +149,11 @@ bool passesExtra(const Rule& rule, const std::string& line, const std::string& n
     switch (rule.extra) {
     case Rule::None:
         return true;
+    case Rule::NotInComment: {
+        const std::size_t i = line.find_first_not_of(" \t");
+        return i == std::string::npos || (line[i] != '*' && line.compare(i, 2, "//") != 0 &&
+                                          line.compare(i, 2, "/*") != 0);
+    }
     case Rule::NotForwardDecl: {
         // `struct N;` / `class N;` announce, they do not define.
         const std::string t = trimRight(line);
@@ -320,6 +334,7 @@ std::vector<std::string> extensionsForSearch(Language language, const std::strin
     case Language::TypeScript: return {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"};
     case Language::Go:         return {".go"};
     case Language::Rust:       return {".rs"};
+    case Language::Java:       return {".java"};
     default: {
         const std::string e = lowerExt(requestingFile);
         if (!e.empty()) return {e};
@@ -341,15 +356,26 @@ std::size_t findWord(const std::string& line, const std::string& name, std::size
     return std::string::npos;
 }
 
-int declarationRank(Language language, const std::string& line, const std::string& name) {
-    if (!isIdentifier(name) || findWord(line, name) == std::string::npos) return 0;
+namespace {
+// libstdc++'s regex recurses per character, so a long enough line of
+// generated code overflows the stack. No declaration is this long.
+constexpr std::size_t kMaxLineLength = 2000;
+
+int bestRank(const std::vector<Rule>& rules, const std::string& line, const std::string& name) {
+    if (line.size() > kMaxLineLength) return 0;
     int best = 0;
-    for (const Rule& r : rulesFor(language, name)) {
+    for (const Rule& r : rules) {
         if (r.rank <= best) continue;
         std::smatch m;
         if (std::regex_search(line, m, r.re) && passesExtra(r, line, name, m)) best = r.rank;
     }
     return best;
+}
+}  // namespace
+
+int declarationRank(Language language, const std::string& line, const std::string& name) {
+    if (!isIdentifier(name) || findWord(line, name) == std::string::npos) return 0;
+    return bestRank(rulesFor(language, name), line, name);
 }
 
 std::vector<LSPLocation> findDeclarations(const std::string& workspacePath, Language language,
@@ -369,12 +395,7 @@ std::vector<LSPLocation> findDeclarations(const std::string& workspacePath, Lang
         int lineNo = 0;
         for (; std::getline(in, line); ++lineNo) {
             if (line.find(name) == std::string::npos) continue;
-            int best = 0;
-            for (const Rule& r : rules) {
-                if (r.rank <= best) continue;
-                std::smatch m;
-                if (std::regex_search(line, m, r.re) && passesExtra(r, line, name, m)) best = r.rank;
-            }
+            const int best = bestRank(rules, line, name);
             if (best == 0) continue;
             const std::size_t col = findWord(line, name);
             found.push_back(Ranked{makeLocation(f.path, lineNo, col, name.size()), best,
@@ -416,11 +437,7 @@ std::vector<LSPLocation> findOccurrences(const std::string& workspacePath, Langu
             std::size_t col = findWord(line, name);
             if (col == std::string::npos) continue;
             if (!includeDeclarations) {
-                bool isDecl = false;
-                for (const Rule& r : rules) {
-                    std::smatch m;
-                    if (std::regex_search(line, m, r.re) && passesExtra(r, line, name, m)) { isDecl = true; break; }
-                }
+                const bool isDecl = bestRank(rules, line, name) > 0;
                 if (isDecl) continue;
             }
             while (col != std::string::npos) {

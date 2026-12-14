@@ -24,7 +24,9 @@ struct Process::Impl {
     bp::ipstream stderrStream;
     std::unique_ptr<std::thread> readThread;
     std::atomic<bool> running{false};
+    std::atomic<bool> exited{false};
     OutputCallback outputCallback;
+    std::function<void()> exitCallback;
 
     void readLoop() {
         spdlog::debug("[Process] Read loop started");
@@ -74,6 +76,10 @@ struct Process::Impl {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         spdlog::debug("[Process] Read loop exiting");
+        // In this order: a write that still got through is for a request
+        // the callback will see.
+        exited = true;
+        if (running && exitCallback) exitCallback();
     }
 };
 
@@ -157,15 +163,19 @@ void Process::stop() {
 }
 
 bool Process::isRunning() const {
-    return impl_->running && impl_->child.running();
+    return impl_->running && !impl_->exited;
 }
 
 void Process::setOutputCallback(OutputCallback callback) {
     impl_->outputCallback = std::move(callback);
 }
 
+void Process::setExitCallback(std::function<void()> callback) {
+    impl_->exitCallback = std::move(callback);
+}
+
 bool Process::write(const std::string& data) {
-    if (!impl_->running) return false;
+    if (!isRunning()) return false;
 
     try {
         impl_->stdinStream.write(data.data(), data.size());

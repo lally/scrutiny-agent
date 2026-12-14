@@ -38,6 +38,7 @@ LANGUAGE_SERVERS = {
     6: ("cpp", "clangd"),
     7: ("c", "clangd"),
     8: ("swift", "sourcekit-lsp"),
+    9: ("java", "jdtls"),
 }
 
 

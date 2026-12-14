@@ -170,6 +170,7 @@ typedef enum {
     GRC_LANG_CPP = 6,
     GRC_LANG_C = 7,
     GRC_LANG_SWIFT = 8,
+    GRC_LANG_JAVA = 9,
 } GRCLanguage;
 
 // Cache statistics
@@ -454,6 +455,15 @@ const char* grc_language_id(GRCLanguage language);
 // Returns NULL if no server is configured
 // Caller must free the returned string with grc_free_string
 char* grc_language_server_path(GRCLanguage language);
+
+// Extra command-line arguments the server needs, for a caller that
+// spawns it itself (the agent's raw LSP tunnel): a JSON array of
+// strings. Java gets a private data directory for `workspace_path`,
+// and *lock_fd an inheritable lock on it for the server to hold: close
+// it here once the server is spawned (-1 = none).
+// Caller must free the returned string with grc_free_string().
+char* grc_language_server_args_json(GRCLanguage language, const char* workspace_path,
+                                    int* lock_fd);
 
 // Get symbol kind name
 const char* grc_symbol_kind_name(GRCSymbolKind kind);

@@ -367,7 +367,7 @@ This is the answer to "I just set up a new host; does it work?"
 `scrutiny-agent-eglot-languages` maps major modes to the protocol's
 language table; the agent resolves each to a server binary on the
 remote (see `docs/protocol.md`): rust-analyzer, pylsp,
-typescript-language-server, gopls, clangd, sourcekit-lsp. The server
+typescript-language-server, gopls, clangd, sourcekit-lsp, jdtls. The server
 must already be installed on the remote host.
 
 ## Development

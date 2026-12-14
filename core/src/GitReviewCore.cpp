@@ -81,6 +81,7 @@ static impl_lsp::Language toLanguage(GRCLanguage lang) {
         case GRC_LANG_CPP:        return impl_lsp::Language::Cpp;
         case GRC_LANG_C:          return impl_lsp::Language::C;
         case GRC_LANG_SWIFT:      return impl_lsp::Language::Swift;
+        case GRC_LANG_JAVA:       return impl_lsp::Language::Java;
         default:                  return impl_lsp::Language::Unknown;
     }
 }
@@ -95,6 +96,7 @@ static const char* languageName(GRCLanguage lang) {
         case GRC_LANG_CPP:        return "C++";
         case GRC_LANG_C:          return "C";
         case GRC_LANG_SWIFT:      return "Swift";
+        case GRC_LANG_JAVA:       return "Java";
         default:                  return "Unknown";
     }
 }
@@ -983,6 +985,7 @@ const char* grc_language_id(GRCLanguage language) {
         case GRC_LANG_CPP:        return "cpp";
         case GRC_LANG_C:          return "c";
         case GRC_LANG_SWIFT:      return "swift";
+        case GRC_LANG_JAVA:       return "java";
         default:                  return "plaintext";
     }
 }
@@ -1051,12 +1054,22 @@ char* grc_language_server_path(GRCLanguage language) {
         case GRC_LANG_SWIFT:
             name = "sourcekit-lsp";
             break;
+        case GRC_LANG_JAVA:
+            name = "jdtls";
+            break;
         default:
             return nullptr;
     }
 
     std::string path = findExecutableC(name);
     return duplicateString(path.c_str());
+}
+
+char* grc_language_server_args_json(GRCLanguage language, const char* workspace_path,
+                                    int* lock_fd) {
+    const auto args = impl_lsp::LSPClient::serverArguments(
+        toLanguage(language), workspace_path ? workspace_path : "", *lock_fd);
+    return duplicateString(nlohmann::json(args).dump().c_str());
 }
 
 const char* grc_symbol_kind_name(GRCSymbolKind kind) {

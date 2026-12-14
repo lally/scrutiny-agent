@@ -181,7 +181,7 @@ std::optional<LanguageServerConfig> LSPClient::getServerConfig(Language lang) {
         case Language::JavaScript:
             return LanguageServerConfig{
                 findExecutable("typescript-language-server"),
-                {"--stdio"}
+                {}
             };
         case Language::Cpp:
         case Language::C:
@@ -199,8 +199,31 @@ std::optional<LanguageServerConfig> LSPClient::getServerConfig(Language lang) {
             }
             return LanguageServerConfig{exe, {}};
         }
+        case Language::Java:
+            return LanguageServerConfig{findExecutable("jdtls"), {}};
         default:
             return std::nullopt;
+    }
+}
+
+std::vector<std::string> LSPClient::serverArguments(Language lang, const std::string& workspacePath,
+                                                    int& lockFd) {
+    lockFd = -1;
+    switch (lang) {
+        case Language::TypeScript:
+        case Language::JavaScript:
+            return {"--stdio"};
+        case Language::Java:
+            // Without -data the jdtls launcher derives a directory
+            // from the workspace's last path component, so two
+            // clones called "app" would share (and corrupt) one.
+            // The property keeps .project/.classpath/.settings out of the
+            // checkout; jdtls reads it only from the JVM, not from the
+            // initialize settings.
+            return {"--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false",
+                    "-data", javaDataDir(workspacePath, lockFd)};
+        default:
+            return {};
     }
 }
 
@@ -214,6 +237,7 @@ std::string LSPClient::getLanguageId(Language lang) {
         case Language::Cpp:        return "cpp";
         case Language::C:          return "c";
         case Language::Swift:      return "swift";
+        case Language::Java:       return "java";
         default:                   return "plaintext";
     }
 }
@@ -237,6 +261,8 @@ LSPError LSPClient::start() {
     // server needs to answer cross-file questions, and record what was
     // (not) found so the UI can explain thin results.
     workspaceInfo_ = prepareWorkspace(workspacePath_, language_);
+    int dataDirLock = -1;
+    for (const auto& a : serverArguments(language_, workspacePath_, dataDirLock)) config->arguments.push_back(a);
     for (const auto& a : workspaceInfo_.serverArguments) config->arguments.push_back(a);
     for (const auto& n : workspaceInfo_.notes) spdlog::info("[LSPClient] workspace note: {}", n);
 
@@ -250,9 +276,22 @@ LSPError LSPClient::start() {
         spdlog::debug("[LSPClient] Received output callback with {} bytes", data.size());
         handleOutput(data);
     });
+    // A server that dies (jdtls without a new enough Java, say) would
+    // otherwise leave its caller waiting out the request timeout.
+    process_->setExitCallback([this]() {
+        std::lock_guard<std::mutex> lock(requestsMutex_);
+        for (auto& [id, pending] : pendingRequests_) {
+            pending->promise.set_exception(
+                std::make_exception_ptr(std::runtime_error("Language server exited")));
+        }
+        pendingRequests_.clear();
+    });
+    projectReady_ = language_ != Language::Java;
 
     spdlog::debug("[LSPClient] Starting LSP server process...");
-    if (!process_->start()) {
+    const bool spawned = process_->start();
+    if (dataDirLock >= 0) ::close(dataDirLock);  // the server has it now
+    if (!spawned) {
         spdlog::error("[LSPClient] Failed to start LSP server process");
         return LSPError::make(
             LSPErrorCode::InternalError,
@@ -310,7 +349,7 @@ void LSPClient::stop() {
 }
 
 bool LSPClient::isReady() const {
-    return initialized_ && running_;
+    return initialized_ && running_ && process_ && process_->isRunning();
 }
 
 LSPError LSPClient::didOpen(
@@ -1262,6 +1301,12 @@ void LSPClient::handleNotification(const std::string& method, const nlohmann::js
                 }
             }
         }
+    } else if (method == "language/status") {
+        // jdtls only: Starting / ProjectStatus / ServiceReady / Error.
+        const std::string type = params.value("type", "");
+        spdlog::info("[LSPClient] jdtls status {}: {}", type, params.value("message", ""));
+        noteIndexingActivity();
+        if (type == "ServiceReady" || type == "Error") projectReady_ = true;
     } else if (method == "window/logMessage" || method == "window/showMessage") {
         // Log messages from server. sourcekit-lsp narrates its
         // background preparation/indexing here (logName
@@ -1490,6 +1535,8 @@ void LSPClient::noteIndexingActivity() {
 }
 
 bool LSPClient::isWarmingUp() const {
+    // jdtls says when it is ready; an empty answer after that is final.
+    if (language_ == Language::Java) return !projectReady_;
     const long long now = nowMs();
     if (activeProgressTokens_.load() > 0) return true;
     const long long last = lastIndexingActivityMs_.load();
@@ -1498,7 +1545,14 @@ bool LSPClient::isWarmingUp() const {
     return started != 0 && last == 0 && now - started < kStartupGraceMs;
 }
 
+void LSPClient::waitForProject() {
+    const long long deadline = nowMs() + kBusyWarmupRetryBudgetMs;
+    while (!projectReady_ && nowMs() < deadline && process_ && process_->isRunning())
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+}
+
 LSPError LSPClient::withWarmupRetry(const std::function<LSPError(bool&)>& attempt) {
+    waitForProject();
     const long long start = nowMs();
     const long long quietDeadline = start + kWarmupRetryBudgetMs;
     const long long busyDeadline = start + kBusyWarmupRetryBudgetMs;

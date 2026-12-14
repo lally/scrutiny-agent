@@ -89,12 +89,12 @@ share a symbol.")
     (let ((name (downcase (format "%s" language))))
       (or (cdr (assoc name '(("rust" . 1) ("python" . 2) ("javascript" . 3)
                              ("typescript" . 4) ("go" . 5) ("cpp" . 6)
-                             ("c++" . 6) ("c" . 7) ("swift" . 8))))
+                             ("c++" . 6) ("c" . 7) ("swift" . 8) ("java" . 9))))
           (error "Scrutiny-agent: unknown language %S" language)))))
 
 (defconst scrutiny-agent-ops-languages
   '((1 . "rust") (2 . "python") (3 . "javascript") (4 . "typescript")
-    (5 . "go") (6 . "cpp") (7 . "c") (8 . "swift"))
+    (5 . "go") (6 . "cpp") (7 . "c") (8 . "swift") (9 . "java"))
   "Protocol language ints mapped to their names (docs/protocol.md).")
 
 ;; ---------------------------------------------------------------------
