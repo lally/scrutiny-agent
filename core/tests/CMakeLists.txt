@@ -77,3 +77,17 @@ target_include_directories(tree_watcher_tests
         ${CMAKE_CURRENT_SOURCE_DIR}/../include
 )
 add_test(NAME TreeWatcherTests COMMAND tree_watcher_tests)
+
+add_executable(lsp_server_settings_tests lsp_server_settings_tests.cpp)
+target_link_libraries(lsp_server_settings_tests
+    PRIVATE
+        GitReviewCore
+        nlohmann_json::nlohmann_json
+        fmt::fmt
+        spdlog::spdlog
+)
+target_include_directories(lsp_server_settings_tests
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../include
+)
+add_test(NAME LSPServerSettingsTests COMMAND lsp_server_settings_tests)

@@ -1095,6 +1095,16 @@ on defaults: %s, git.exec %s.  Saves and git will fall back to TRAMP."
                            (scrutiny-agent--conn-capabilities conn))
                    "on" "OFF"))
        :warning))
+    (let ((warnings (append (plist-get (plist-get hello :config) :warnings)
+                            nil)))
+      (when warnings
+        (scrutiny-agent--log conn "config lines not applied: %S" warnings)
+        (display-warning
+         'scrutiny-agent
+         (format "%s: the agent ignored %d config line%s:\n  %s"
+                 name (length warnings) (if (cdr warnings) "s" "")
+                 (string-join warnings "\n  "))
+         :warning)))
     (when (eq (plist-get (plist-get hello :config) :scrutinyManaged) t)
       (scrutiny-agent--report-scrutiny-config conn name))))
 

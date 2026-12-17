@@ -206,6 +206,43 @@ std::optional<LanguageServerConfig> LSPClient::getServerConfig(Language lang) {
     }
 }
 
+std::optional<LSPClient::ServerCommand> LSPClient::serverCommand(Language lang,
+                                                                 const std::string& workspacePath,
+                                                                 std::string& err) {
+    err.clear();
+    auto builtin = getServerConfig(lang);
+    if (!builtin) return std::nullopt;
+    ServerCommand cmd;
+    cmd.settings = globalServerSettings().resolve(lang, workspacePath);
+    cmd.extraArgs = cmd.settings.extraArgs;
+    if (cmd.settings.command.empty()) {
+        cmd.executable = builtin->executable;
+        return cmd;
+    }
+    const std::string& word = cmd.settings.command.front();
+    const std::string where = "lsp-server " + serverFamilyName(lang) + " (" +
+                              cmd.settings.commandOrigin + ")";
+    if (word.find('/') != std::string::npos || word == "~" || word.rfind("~", 0) == 0) {
+        const std::string path = expandSettingPath(word);
+        if (access(path.c_str(), X_OK) != 0) {
+            err = where + ": " + path + " is not an executable file";
+            return std::nullopt;
+        }
+        cmd.executable = path;
+    } else {
+        const std::string found = findExecutable(word);
+        if (found == word) {
+            err = where + ": '" + word + "' is not on PATH (" +
+                  (std::getenv("PATH") ? std::getenv("PATH") : "") +
+                  "); give its absolute path";
+            return std::nullopt;
+        }
+        cmd.executable = found;
+    }
+    cmd.leadingArgs.assign(cmd.settings.command.begin() + 1, cmd.settings.command.end());
+    return cmd;
+}
+
 std::vector<std::string> LSPClient::serverArguments(Language lang, const std::string& workspacePath,
                                                     int& lockFd) {
     lockFd = -1;
@@ -246,14 +283,21 @@ LSPError LSPClient::start() {
     spdlog::debug("[LSPClient] start() called for workspace:  {}", workspacePath_);
     spdlog::debug("[LSPClient] Language:  {}", static_cast<int>(language_));
 
-    auto config = getServerConfig(language_);
-    if (!config) {
+    std::string commandErr;
+    auto command = serverCommand(language_, workspacePath_, commandErr);
+    if (!command) {
+        if (!commandErr.empty()) {
+            spdlog::error("[LSPClient] {}", commandErr);
+            return LSPError::make(LSPErrorCode::InternalError, commandErr);
+        }
         spdlog::error("[LSPClient] No language server configured for language  {}", static_cast<int>(language_));
         return LSPError::make(
             LSPErrorCode::MethodNotFound,
             "No language server configured for this language"
         );
     }
+    std::optional<LanguageServerConfig> config =
+        LanguageServerConfig{command->executable, command->leadingArgs};
 
     spdlog::debug("[LSPClient] Using server:  {}", config->executable);
 
@@ -264,6 +308,16 @@ LSPError LSPClient::start() {
     int dataDirLock = -1;
     for (const auto& a : serverArguments(language_, workspacePath_, dataDirLock)) config->arguments.push_back(a);
     for (const auto& a : workspaceInfo_.serverArguments) config->arguments.push_back(a);
+    for (const auto& a : command->extraArgs) config->arguments.push_back(a);
+    workspaceInfo_.serverCommand = {config->executable};
+    for (const auto& a : config->arguments) workspaceInfo_.serverCommand.push_back(a);
+    workspaceInfo_.serverSettings = command->settings.toJson();
+    if (!command->settings.commandOrigin.empty())
+        workspaceInfo_.notes.push_back("Server command from lsp-server " + serverFamilyName(language_) +
+                                       " (" + command->settings.commandOrigin + ").");
+    if (!command->settings.argsOrigin.empty())
+        workspaceInfo_.notes.push_back("Extra server flags from lsp-args " + serverFamilyName(language_) +
+                                       " (" + command->settings.argsOrigin + ").");
     for (const auto& n : workspaceInfo_.notes) spdlog::info("[LSPClient] workspace note: {}", n);
 
     process_ = std::make_unique<Process>(

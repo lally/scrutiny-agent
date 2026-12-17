@@ -27,7 +27,31 @@ so neither can gain an option the other lacks; both apply, in the
 order they are read. Relative config paths anchor under `$HOME`. An
 unreadable file or an unknown key warns on stderr rather than
 aborting — one stale line in a shared config must not stop an agent
-from starting.
+from starting — and every such line is also reported to clients as
+`config.warnings` (`"<file>:<line>: <reason>"`) in the hello facts and
+`meta.capabilities`, so it reaches the user.
+
+The file alone (no flag) chooses language servers:
+
+```
+lsp-server cpp = /opt/llvm-19/bin/clangd     # a binary, or a whole command
+lsp-args   cpp = --header-insertion=never    # after the built-in flags
+
+[~/src/firmware]                             # workspaces at or under this path
+lsp-server cpp = nix develop -c clangd
+```
+
+The server's command line is the `lsp-server` words, then the flags
+the agent always passes (`--stdio`, jdtls's `-data`, clangd's
+`--compile-commands-dir` / `--query-driver`), then the `lsp-args`
+words. Words split like `sh` with no expansion. Languages: `c`/`cpp`
+(one server), `go`, `java`, `javascript`/`typescript` (one server),
+`python`, `rust`, `swift`. The deepest section that sets a key wins,
+per key; an empty `lsp-server` means the built-in server. A configured
+binary that does not exist fails every request for that language
+with `LSP_FAILED` naming the line; there is no fallback to the
+built-in server. Only these two keys may appear under a section. The
+full grammar is in `man/scrutiny-agent.conf.5`.
 
 The point of a file is that policy lives on the host: it is readable
 and editable where the agent runs, it survives reconnects, and every
@@ -182,7 +206,7 @@ first round trips discovering:
 ```
   features: [...],                       // see below
   fileSystemAccess: { allowedRoots, allowedRootsAsGiven, writable, home },
-  config: { loaded, unreadable, scrutinyManaged },  // was a --config file read?
+  config: { loaded, unreadable, warnings, scrutinyManaged },  // was a --config file read?
   encoding?: "deflate"                   // only when negotiated
 ```
 
@@ -561,7 +585,7 @@ as if its server were not installed.
 | `lsp.findReferences` | position, `includeDeclaration?` | `{ locations: [...], source, note? }` — same fallback: whole-word occurrences across the workspace's files of that language. |
 | `lsp.hover` | position | `{ hover: { contents, hasRange, range }\|null }` |
 | `lsp.documentSymbols` | — | `{ symbols: [...] }` |
-| `lsp.workspaceInfo` | `workspacePath`, `language` (no file) | `{ language, workspacePath, serverArguments[], compileCommandsDir\|null, indexStorePath\|null, source: "found"\|"generated"\|"package"\|"server"\|"none", crossFileCapable, notes[] }` — what the agent found or generated so the server can answer cross-file questions (clangd: a `compile_commands.json`, generated via cmake when a configured build dir or CMakeLists.txt exists; sourcekit-lsp: an Xcode DerivedData index store). `notes` say what is missing and how to fix it; a client shows them when results are empty. Starts the server for the workspace if needed. |
+| `lsp.workspaceInfo` | `workspacePath`, `language` (no file) | `{ language, workspacePath, serverArguments[], compileCommandsDir\|null, indexStorePath\|null, source: "found"\|"generated"\|"package"\|"server"\|"none", crossFileCapable, notes[], serverCommand[], serverSettings: { command[], commandOrigin\|null, extraArgs[], argsOrigin\|null } }` — `serverCommand` is the server's full command line as started and `serverSettings` the `lsp-server` / `lsp-args` settings that applied, each with the `<file>:<line>` it came from (an origin is null, and its list empty, when no setting applied); what the agent found or generated so the server can answer cross-file questions (clangd: a `compile_commands.json`, generated via cmake when a configured build dir or CMakeLists.txt exists; sourcekit-lsp: an Xcode DerivedData index store). `notes` say what is missing and how to fix it; a client shows them when results are empty. Starts the server for the workspace if needed. |
 | `lsp.workspaceSymbols` | `query` (no filePath/fileContent) | `{ symbols: [...] }` |
 | `lsp.foldingRange` | — | `{ ranges: [{ startLine, endLine, hasKind, kind }] }` |
 

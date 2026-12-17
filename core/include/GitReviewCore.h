@@ -465,6 +465,51 @@ char* grc_language_server_path(GRCLanguage language);
 char* grc_language_server_args_json(GRCLanguage language, const char* workspace_path,
                                     int* lock_fd);
 
+// ----------------------------------------------------------------------------
+// Language-server settings: `lsp-server <language> = <command>` and
+// `lsp-args <language> = <flags>`, globally or in `[<path>]` sections
+// that apply to workspaces at or under that path (the deepest wins,
+// per setting). One process-wide set, used by every client this
+// library starts. Languages: c, cpp, go, java, javascript, python,
+// rust, swift, typescript (c/cpp and javascript/typescript name one
+// server each).
+// ----------------------------------------------------------------------------
+
+// True when `key` (one config line's key, any case) is one of these
+// settings, so a config parser can hand it to grc_lsp_settings_apply.
+bool grc_lsp_settings_is_key(const char* key);
+
+// Apply one `key = value` line. `section` is the enclosing [path] as
+// written, or "" / NULL outside one; `origin` says where the line came
+// from ("<file>:<line>"). False with *out_error (free with
+// grc_free_string) when the line is malformed; nothing is changed then.
+bool grc_lsp_settings_apply(const char* section, const char* key, const char* value,
+                            const char* origin, char** out_error);
+
+// Replace the settings with those in the file at `path` (only these two
+// settings, `# comments`, [path] sections). A missing file leaves none.
+// Returns {"found": bool, "errors": ["<path>:<line>: <reason>", ...]}.
+// Caller must free with grc_free_string().
+char* grc_lsp_settings_load_file(const char* path);
+
+// Drop every setting.
+void grc_lsp_settings_clear(void);
+
+// Every setting with its section and origin, as a JSON array.
+// Caller must free with grc_free_string().
+char* grc_lsp_settings_json(void);
+
+// The server command for `language` in `workspace_path` after the
+// settings, as JSON: {"command": [executable, words...], "extraArgs":
+// [...], "settings": {command, commandOrigin, extraArgs, argsOrigin}},
+// or {"error": "..."} when a configured command cannot run (it names
+// the setting and its origin; there is no fallback to the built-in
+// server). The full command line is command, then the built-in
+// arguments (grc_language_server_args_json), then extraArgs. NULL when
+// no server is known for the language.
+// Caller must free with grc_free_string().
+char* grc_language_server_command_json(GRCLanguage language, const char* workspace_path);
+
 // Get symbol kind name
 const char* grc_symbol_kind_name(GRCSymbolKind kind);
 

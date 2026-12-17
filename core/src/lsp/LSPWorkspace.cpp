@@ -98,6 +98,8 @@ nlohmann::json WorkspaceInfo::toJson() const {
         {"source", source},
         {"crossFileCapable", crossFileCapable},
         {"notes", notes},
+        {"serverCommand", serverCommand},
+        {"serverSettings", serverSettings},
     };
     j["compileCommandsDir"] = compileCommandsDir ? nlohmann::json(*compileCommandsDir) : nlohmann::json(nullptr);
     j["indexStorePath"] = indexStorePath ? nlohmann::json(*indexStorePath) : nlohmann::json(nullptr);

@@ -169,6 +169,27 @@ content, a host's `:config` overrides that for one host, and `:config
 nil` sends none. `:agent-args` still applies, on top of whichever file
 is used.
 
+The config also chooses language servers, for eglot's tunnels and the
+agent's own queries alike. `lsp-server <language>` runs a different
+binary, or a whole wrapper command; `lsp-args <language>` adds flags
+after the ones the agent always passes; under a `[<path>]` line both
+apply only to workspaces at or under that path:
+
+```elisp
+(setq scrutiny-agent-default-config
+      (concat scrutiny-agent-default-config
+              "lsp-server cpp = /opt/llvm-19/bin/clangd\n"
+              "lsp-args cpp = --header-insertion=never\n"
+              "[~/src/firmware]\n"
+              "lsp-server cpp = nix develop ./tools -c clangd\n"))
+```
+
+A section runs to the end of the file, so append sections last. A
+configured binary that does not exist fails that language's requests
+with an error naming the line, rather than running the built-in
+server; a line the agent could not apply is shown as a warning when
+you connect. `man scrutiny-agent.conf` has the details.
+
 One thing to know: the default config applies to **every** host you
 have not overridden. If you want a host with a narrower git allowlist
 than your default, set its `:config` explicitly rather than relying on

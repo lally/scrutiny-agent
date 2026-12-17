@@ -1072,6 +1072,54 @@ char* grc_language_server_args_json(GRCLanguage language, const char* workspace_
     return duplicateString(nlohmann::json(args).dump().c_str());
 }
 
+bool grc_lsp_settings_is_key(const char* key) {
+    return key != nullptr && impl_lsp::ServerSettings::isSettingKey(key);
+}
+
+bool grc_lsp_settings_apply(const char* section, const char* key, const char* value,
+                            const char* origin, char** out_error) {
+    std::string err;
+    const bool ok = impl_lsp::applyGlobalServerSetting(section ? section : "", key ? key : "",
+                                                       value ? value : "", origin ? origin : "",
+                                                       err);
+    if (out_error != nullptr) *out_error = ok ? nullptr : duplicateString(err.c_str());
+    return ok;
+}
+
+char* grc_lsp_settings_load_file(const char* path) {
+    impl_lsp::ServerSettings settings;
+    bool found = false;
+    std::vector<std::string> errors;
+    settings.loadFile(path ? path : "", found, errors);
+    impl_lsp::setGlobalServerSettings(std::move(settings));
+    return duplicateString(nlohmann::json{{"found", found}, {"errors", errors}}.dump().c_str());
+}
+
+void grc_lsp_settings_clear(void) {
+    impl_lsp::setGlobalServerSettings(impl_lsp::ServerSettings{});
+}
+
+char* grc_lsp_settings_json(void) {
+    return duplicateString(impl_lsp::globalServerSettings().toJson().dump().c_str());
+}
+
+char* grc_language_server_command_json(GRCLanguage language, const char* workspace_path) {
+    std::string err;
+    auto cmd = impl_lsp::LSPClient::serverCommand(toLanguage(language),
+                                                  workspace_path ? workspace_path : "", err);
+    if (!cmd) {
+        if (err.empty()) return nullptr;
+        return duplicateString(nlohmann::json{{"error", err}}.dump().c_str());
+    }
+    std::vector<std::string> command{cmd->executable};
+    command.insert(command.end(), cmd->leadingArgs.begin(), cmd->leadingArgs.end());
+    return duplicateString(nlohmann::json{{"command", command},
+                                          {"extraArgs", cmd->extraArgs},
+                                          {"settings", cmd->settings.toJson()}}
+                               .dump()
+                               .c_str());
+}
+
 const char* grc_symbol_kind_name(GRCSymbolKind kind) {
     switch (kind) {
         case GRC_SYMBOL_FILE: return "file";

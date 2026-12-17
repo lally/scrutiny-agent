@@ -42,6 +42,12 @@ struct WorkspaceInfo {
     bool crossFileCapable = false;
     /// Human-readable notes: what is missing and how to fix it.
     std::vector<std::string> notes;
+    /// The server's full command line as started (filled by
+    /// LSPClient::start, empty before).
+    std::vector<std::string> serverCommand;
+    /// The lsp-server / lsp-args settings that applied, with where
+    /// each was written (ResolvedServerSettings::toJson), or null.
+    nlohmann::json serverSettings = nullptr;
 
     nlohmann::json toJson() const;
 };

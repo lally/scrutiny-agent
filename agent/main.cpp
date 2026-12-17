@@ -2128,6 +2128,10 @@ std::vector<std::string> g_allowedRootsAsGiven;
 // thinks it is. Written in main() before any worker starts.
 std::vector<std::string> g_configUnreadable;
 std::vector<std::string> g_configLoaded;
+// Every config line or flag that was not applied ("<file>:<line>:
+// <reason>"), reported in the hello facts and meta.capabilities: a typo
+// in a config file must reach the user, not only the agent's stderr.
+std::vector<std::string> g_configWarnings;
 
 // True iff `path` is at-or-below `root` on a component boundary. Both
 // must be canonical absolutes ('/'-free of '..' and trailing '/'). The
@@ -3251,6 +3255,55 @@ std::string lspInstallHint(int32_t lang) {
     }
 }
 
+// The server command for `lang` in `workspace`, after the lsp-server /
+// lsp-args settings (grc_language_server_command_json).
+struct LspCommand {
+    bool known = false;                  // a server exists for the language
+    std::vector<std::string> command;    // executable, then lsp-server's words
+    std::vector<std::string> extraArgs;  // lsp-args, after the built-in flags
+    std::string commandOrigin;           // "" = the built-in server
+    std::string error;                   // a configured command cannot run
+
+    std::string display() const {
+        std::string out;
+        for (const auto& w : command) out += (out.empty() ? "" : " ") + w;
+        return out;
+    }
+};
+
+LspCommand lspCommandFor(int32_t lang, const std::string& workspace) {
+    LspCommand c;
+    char* raw = grc_language_server_command_json(static_cast<GRCLanguage>(lang),
+                                                 workspace.c_str());
+    if (raw == nullptr) return c;
+    const json j = json::parse(raw, nullptr, false);
+    grc_free_string(raw);
+    c.known = true;
+    if (j.is_discarded()) { c.error = "unreadable server command"; return c; }
+    if (j.contains("error")) { c.error = j["error"].get<std::string>(); return c; }
+    c.command = j.value("command", std::vector<std::string>{});
+    c.extraArgs = j.value("extraArgs", std::vector<std::string>{});
+    if (auto s = j.find("settings"); s != j.end() && (*s)["commandOrigin"].is_string())
+        c.commandOrigin = (*s)["commandOrigin"].get<std::string>();
+    return c;
+}
+
+json lspSettingsJson() {
+    char* raw = grc_lsp_settings_json();
+    json j = raw != nullptr ? json::parse(raw, nullptr, false) : json::array();
+    if (raw != nullptr) grc_free_string(raw);
+    return j.is_discarded() ? json::array() : j;
+}
+
+// What to do when the server for `lang` is missing or will not start:
+// install it, or, when an lsp-server setting chose it, check that.
+std::string lspFixHint(int32_t lang, const LspCommand& cmd) {
+    if (!cmd.commandOrigin.empty())
+        return "check the lsp-server setting at " + cmd.commandOrigin + " (it runs `" +
+               cmd.display() + "')";
+    return lspInstallHint(lang);
+}
+
 LspSession* lspSessionFor(const std::string& workspace, int32_t lang,
                           std::string& errMsg) {
     const std::string key = workspace + "\x1f" + std::to_string(lang);
@@ -3272,12 +3325,20 @@ LspSession* lspSessionFor(const std::string& workspace, int32_t lang,
         dead->docs.clear();
     }
 
-    // Resolve the configured server path up front: it is the single
-    // most useful datum when "why did LSP fail?" -- include it both in
-    // the surfaced RPC error (never hide errors) and the log.
-    char* sp = grc_language_server_path(static_cast<GRCLanguage>(lang));
-    const std::string serverPath = sp != nullptr ? sp : "<none configured>";
-    if (sp != nullptr) grc_free_string(sp);
+    // Resolve the server command up front: it is the single most
+    // useful datum when "why did LSP fail?" -- include it both in the
+    // surfaced RPC error (never hide errors) and the log. A configured
+    // command that cannot run fails here, naming its setting; there is
+    // no fallback to the built-in server.
+    const LspCommand cmd = lspCommandFor(lang, workspace);
+    if (!cmd.error.empty()) {
+        errMsg = "language server not started (lang=" + std::to_string(lang) +
+                 " ws='" + workspace + "'): " + cmd.error;
+        if (logOn(LogLevel::Error))
+            logWrite(LogLevel::Error, "lsp session create FAILED " + errMsg);
+        return nullptr;
+    }
+    const std::string serverPath = cmd.known ? cmd.display() : "<none configured>";
 
     GRCError err = GRC_SUCCESS;
     GRCLSPClient* client = grc_lsp_client_create(
@@ -3287,7 +3348,7 @@ LspSession* lspSessionFor(const std::string& workspace, int32_t lang,
         errMsg = "could not create language server (lang=" +
                  std::to_string(lang) + " server='" + serverPath +
                  "' ws='" + workspace + "'): " + grcErrName(err) +
-                 " -- to fix: " + lspInstallHint(lang);
+                 " -- to fix: " + lspFixHint(lang, cmd);
         if (logOn(LogLevel::Error))
             logWrite(LogLevel::Error, "lsp session create FAILED " + errMsg);
         return nullptr;
@@ -3298,7 +3359,7 @@ LspSession* lspSessionFor(const std::string& workspace, int32_t lang,
         errMsg = "language server failed to start (lang=" +
                  std::to_string(lang) + " server='" + serverPath +
                  "' ws='" + workspace + "'): " + grcErrName(serr) +
-                 " -- to fix: " + lspInstallHint(lang);
+                 " -- to fix: " + lspFixHint(lang, cmd);
         if (logOn(LogLevel::Error))
             logWrite(LogLevel::Error, "lsp session start FAILED " + errMsg);
         return nullptr;
@@ -3859,31 +3920,37 @@ void handleTunnelOpen(const Responder& rsp, const json& p) {
         return;
     }
     const int32_t lang = lit->get<int32_t>();
-    char* sp = grc_language_server_path(static_cast<GRCLanguage>(lang));
-    if (sp == nullptr) {
+    const LspCommand cmd = lspCommandFor(lang, ws);
+    if (!cmd.known) {
         rsp.error(kLspFailed,
                   "no language server known for language " +
                       std::to_string(lang));
         return;
     }
-    std::string serverPath(sp);
-    grc_free_string(sp);
-    // grc_language_server_path returns an absolute path when the binary
-    // was actually found, and the bare name as a last resort. Only an
+    if (!cmd.error.empty()) {
+        rsp.error(kLspFailed, cmd.error);
+        return;
+    }
+    std::string serverPath = cmd.command.front();
+    // The built-in lookup returns an absolute path when the binary was
+    // actually found, and the bare name as a last resort. Only an
     // executable absolute path is spawnable.
     if (serverPath.find('/') == std::string::npos ||
         ::access(serverPath.c_str(), X_OK) != 0) {
         rsp.error(kLspFailed,
-                  "language server not installed: " + serverPath);
+                  "language server not installed: " + serverPath + " -- to fix: " +
+                      lspFixHint(lang, cmd));
         return;
     }
-    std::vector<std::string> args;
+    // lsp-server's own words, the built-in flags, then lsp-args.
+    std::vector<std::string> args(cmd.command.begin() + 1, cmd.command.end());
     int dataDirLock = -1;
     if (char* raw = grc_language_server_args_json(static_cast<GRCLanguage>(lang), ws.c_str(),
                                                   &dataDirLock)) {
-        args = json::parse(raw).get<std::vector<std::string>>();
+        for (auto& a : json::parse(raw).get<std::vector<std::string>>()) args.push_back(a);
         grc_free_string(raw);
     }
+    for (const auto& a : cmd.extraArgs) args.push_back(a);
 
     // in[1] -> parent writes; out[0] -> parent reads. All parent-held
     // ends are CLOEXEC immediately so concurrently forked children
@@ -5146,6 +5213,7 @@ void addHelloFacts(json& hello) {
                                      {"home", remoteHome()}};
     hello["config"] = json{{"loaded", g_configLoaded},
                            {"unreadable", g_configUnreadable},
+                           {"warnings", g_configWarnings},
                            {"scrutinyManaged", g_scrutinyManaged}};
     json features = json::array();
     for (const char* f : kFeatures) features.push_back(f);
@@ -5192,15 +5260,20 @@ void handleMetaCapabilities(const Responder& rsp, const json&) {
              "outside every allowed root fail PERMISSION_DENIED."}}},
         {"languageServers", json{
             {"binaries", lspBinaries},
+            // The lsp-server / lsp-args settings in force, each with its
+            // [path] section and the config line it came from.
+            {"settings", lspSettingsJson()},
             {"description",
              "The agent spawns language-server binaries by absolute path "
-             "from grc_language_server_path(); each speaks LSP over stdio "
+             "from grc_language_server_path(), or the command an "
+             "lsp-server setting names; each speaks LSP over stdio "
              "to the agent and has no separate network surface."}}},
         // Which config files this process read, and which it was told
         // to read but could not. The second list being non-empty means
         // the agent is running on defaults the operator did not choose.
         {"config", json{{"loaded", g_configLoaded},
-                        {"unreadable", g_configUnreadable}}},
+                        {"unreadable", g_configUnreadable},
+                        {"warnings", g_configWarnings}}},
         {"network", "no outbound sockets opened by the agent itself"},
         {"selftestMethod", "fs.selftest"}});
 }
@@ -5691,9 +5764,22 @@ bool applyOption(const std::string& key, const std::string& value,
     return false;
 }
 
+void configWarning(const std::string& text) {
+    std::fprintf(stderr, "scrutiny-agent: %s\n", text.c_str());
+    g_configWarnings.push_back(text);
+}
+
 // A config file is `key = value`, one per line, `#` to end of line for
 // comments. Repeatable keys (allow-root, git-exec) accumulate. A bare
 // `key` means true, for the booleans.
+//
+// The language-server settings, `lsp-server <language> = <command>` and
+// `lsp-args <language> = <flags>`, go to the core
+// (grc_lsp_settings_apply). They alone may also appear under a
+// `[<path>]` section line, which applies them to workspaces at or under
+// that path until the next section or the end of the file; an agent
+// that predates them warns about the keys and ignores them, so it never
+// applies a section's settings globally.
 //
 // Deliberately not JSON: this is written by hand and read by humans
 // deciding what a machine may touch.
@@ -5713,6 +5799,7 @@ bool applyConfigFile(const std::string& path, StartupOptions& opts) {
         text = text.substr(begin, text.find_last_not_of(ws) - begin + 1);
     };
     std::string line;
+    std::string section;   // the current [path], "" before any
     int lineNo = 0;
     while (std::getline(in, line)) {
         ++lineNo;
@@ -5720,17 +5807,54 @@ bool applyConfigFile(const std::string& path, StartupOptions& opts) {
             line.erase(hash);
         trim(line);
         if (line.empty()) continue;
+        const std::string where = resolved + ":" + std::to_string(lineNo);
+        if (line.front() == '[') {
+            if (line.back() != ']') {
+                configWarning(where + ": a section line is [<path>]; ignoring the lines under it");
+                section = "\x1f";   // nothing applies until a good one
+                continue;
+            }
+            section = line.substr(1, line.size() - 2);
+            trim(section);
+            if (section.empty()) {
+                configWarning(where + ": empty [path] section; ignoring the lines under it");
+                section = "\x1f";
+            }
+            continue;
+        }
         std::string key = line, value = "true";
-        if (auto eq = line.find('='); eq != std::string::npos) {
+        const auto eq = line.find('=');
+        if (eq != std::string::npos) {
             key = line.substr(0, eq);
             value = line.substr(eq + 1);
             trim(key);
             trim(value);
         }
+        if (section == "\x1f") {
+            configWarning(where + ": under a malformed section; ignoring");
+            continue;
+        }
+        if (grc_lsp_settings_is_key(key.c_str())) {
+            if (eq == std::string::npos) {
+                configWarning(where + ": " + key + " needs `= <value>'; ignoring");
+                continue;
+            }
+            char* lspErr = nullptr;
+            if (!grc_lsp_settings_apply(section.c_str(), key.c_str(), value.c_str(),
+                                        where.c_str(), &lspErr)) {
+                configWarning(where + ": " + (lspErr ? lspErr : "invalid") + "; ignoring");
+            }
+            if (lspErr != nullptr) grc_free_string(lspErr);
+            continue;
+        }
+        if (!section.empty()) {
+            configWarning(where + ": only lsp-server and lsp-args may appear under [" +
+                          section + "]; ignoring " + asciiLower(key));
+            continue;
+        }
         std::string err;
         if (!applyOption(asciiLower(key), value, opts, err)) {
-            std::fprintf(stderr, "scrutiny-agent: %s:%d: %s\n",
-                         resolved.c_str(), lineNo, err.c_str());
+            configWarning(where + ": " + err);
         }
     }
     std::fprintf(stderr, "scrutiny-agent: config: %s\n", resolved.c_str());
@@ -5802,6 +5926,18 @@ int main(int argc, char** argv) {
                 "  --version                print '<version> proto <n>'\n"
                 "  --help                   this text\n"
                 "\n"
+                "Config file only (no flag):\n"
+                "  lsp-server <lang> = <command>  the server to run, a binary or a\n"
+                "                           whole command (`nix develop -c clangd');\n"
+                "                           empty = the built-in one\n"
+                "  lsp-args <lang> = <flags>      flags added after the built-in ones\n"
+                "  [<path>]                 later lsp-server/lsp-args lines apply to\n"
+                "                           workspaces at or under <path> (deepest\n"
+                "                           wins). <lang>: c, cpp, go, java,\n"
+                "                           javascript, python, rust, swift,\n"
+                "                           typescript. Words split like sh; no\n"
+                "                           expansion.\n"
+                "\n"
                 "Every option has a config-file key of the same name without\n"
                 "the leading dashes. See docs/protocol.md for the wire API.\n",
                 kAgentVersion, kProtocolVersion);
@@ -5826,7 +5962,7 @@ int main(int argc, char** argv) {
         }
         std::string err;
         if (!applyOption(key, value, opts, err)) {
-            std::fprintf(stderr, "scrutiny-agent: %s\n", err.c_str());
+            configWarning(flag + ": " + err);
         }
     }
     const std::string wantLogPath = opts.logPath;

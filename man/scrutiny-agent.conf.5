@@ -84,9 +84,34 @@ appears.
 Later command-line options add to or override what the file set, and
 earlier ones are added to or overridden by it.
 .IP \(bu 3
-An unknown key, or a bad value for a known key, is reported on the
-agent's standard error with the file name and line number and
-otherwise ignored.
+A line
+.BI [ path ]
+starts a section: the
+.B lsp\-server
+and
+.B lsp\-args
+lines after it, up to the next section or the end of the file, apply
+only to workspaces at or under
+.IR path .
+No other key may appear in a section.
+.I path
+may start with
+.B ~
+or
+.BR $HOME ;
+a relative path is anchored under
+.BR $HOME .
+A file read with
+.B config
+starts outside any section.
+.IP \(bu 3
+An unknown key, a bad value for a known key, or another key inside a
+section is reported on the agent's standard error with the file name
+and line number and otherwise ignored.
+The agent also reports these lines to clients, in the hello facts and
+.BR meta.capabilities ,
+as
+.BR config.warnings .
 An unreadable file is likewise a warning.
 One stale line in a shared file must not stop an agent from starting.
 .PP
@@ -228,6 +253,71 @@ is anchored under
 .BR $HOME .
 There is no cycle detection; do not include a file from itself.
 .TP
+.BI "lsp\-server " language " = " command
+The language server to run for
+.IR language ,
+instead of the built-in one.
+.I command
+is a binary, as an absolute path, a path starting with
+.BR ~ ,
+or a name looked up on
+.BR PATH ,
+optionally followed by arguments; it may be a whole wrapper command
+such as
+.BR "nix develop \-c clangd" .
+Its words come first on the server's command line, then the arguments
+the agent always passes (such as
+.B \-\-stdio
+for typescript-language-server, jdtls's
+.BR \-data ,
+clangd's
+.B \-\-compile\-commands\-dir
+and
+.BR \-\-query\-driver ),
+then
+.BR lsp\-args .
+Words are split as a shell would split them, with
+.BR \(aq...\(aq ,
+.B """..."""
+and backslash, but nothing is expanded and no shell runs.
+An empty value means the built-in server, so a section can undo a
+global setting.
+A command whose binary does not exist makes every request for that
+language fail with an error naming this line; the agent never falls
+back to the built-in server instead.
+.I language
+is one of
+.BR c ,
+.BR cpp ,
+.BR go ,
+.BR java ,
+.BR javascript ,
+.BR python ,
+.BR rust ,
+.B swift
+and
+.BR typescript ;
+.B c
+and
+.B cpp
+name one server (clangd), as do
+.B javascript
+and
+.BR typescript .
+.TP
+.BI "lsp\-args " language " = " flags
+Flags added after the built-in ones, so a repeated flag overrides a
+built-in one in servers that take the last occurrence (clangd, jdtls,
+sourcekit-lsp).
+Split like
+.BR lsp\-server .
+An empty value means none.
+.PP
+For both, a later line for the same language in the same section
+replaces an earlier one; the deepest section that sets a key for a
+workspace wins, separately for each key, and a key no section sets
+comes from outside any section.
+.TP
 .BI scrutiny\-managed " = true|false"
 Who owns this file.
 .B true
@@ -362,18 +452,26 @@ line that would.
 Set the key to false, or delete it, to take a file over.
 .TP
 .B Emacs
-.RB ( scrutiny-agent-remote-setup )
-writes the same file once and rewrites it only when its own generated
-default changes, so hand edits survive.
+writes its own file in the same install directory,
+.IB installDir /scrutiny-emacs.conf
+(its
+.BR scrutiny-agent-config-name ),
+so the two clients share the agent binary but not their policy.
+It rewrites the file whenever it differs from the client's own
+configuration, so edit that rather than the file on the host.
 It may also write
 .B allow\-write
 (saving through the agent rather than TRAMP) and
 .BR "git\-exec\-preset = magit" .
+Told to share
+.BR scrutiny-agent.conf ,
+it never overwrites a file that says
+.BR "scrutiny\-managed = true" :
+it starts the agent with Scrutiny's file and warns about what that
+file leaves off.
 .PP
 Scrutiny's reader ignores keys it does not write, matching the agent's
 warn-and-continue posture.
-A host used from both clients should be configured in Scrutiny, since
-its rewrite drops anything the Emacs client added.
 .SH EXAMPLES
 A host used for code review only, read-only, two source trees, git
 inspection allowed:
@@ -384,7 +482,7 @@ inspection allowed:
 allow-root = src            # ~/src
 allow-root = /srv/repos
 git-exec-preset = read-only
-log = /home/me/.scrutiny-agent/agent.log
+log = /home/me/.scrutiny/agent.log
 log-level = warn
 .RE
 .fi
@@ -415,6 +513,20 @@ git-exec = fetch
 .RE
 .fi
 .PP
+A newer clangd everywhere, a wrapper for one tree, and extra flags:
+.PP
+.nf
+.RS
+lsp-server cpp = /opt/llvm-19/bin/clangd
+lsp-args cpp = --header-insertion=never -j=8
+lsp-args java = --jvm-arg=-Xmx4g
+
+[~/src/firmware]
+lsp-server cpp = nix develop ./tools -c clangd
+lsp-args cpp = --query-driver=/opt/arm/bin/arm-none-eabi-*
+.RE
+.fi
+.PP
 Splitting site policy from per-user additions:
 .PP
 .nf
@@ -426,7 +538,10 @@ allow-root = scratch
 .SH FILES
 .TP
 .IB installDir /scrutiny-agent.conf
-The conventional location, beside the agent binary.
+The conventional location, beside the agent binary; Scrutiny's.
+.TP
+.IB installDir /scrutiny-emacs.conf
+The Emacs client's, in the same directory.
 .SH SEE ALSO
 .BR scrutiny-agent (1),
 .BR git-config (1)

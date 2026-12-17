@@ -49,6 +49,7 @@ struct LanguageServerConfig {
 }  // namespace lsp
 }  // namespace gitreview
 #include "lsp/LSPWorkspace.hpp"
+#include "lsp/LSPServerSettings.hpp"
 namespace gitreview {
 namespace lsp {
 
@@ -227,6 +228,26 @@ public:
     // Folding ranges (asynchronous)
     void foldingRangeAsync(const std::string& fileUri,
                            FoldingRangeCallback callback);
+
+    /// The server to run for `lang` in `workspacePath`, after the
+    /// `lsp-server` / `lsp-args` settings (globalServerSettings()).
+    /// The full command line is `executable`, `leadingArgs`, the
+    /// built-in arguments (serverArguments, then what prepareWorkspace
+    /// adds), then `extraArgs`.
+    struct ServerCommand {
+        std::string executable;                 // absolute when found
+        std::vector<std::string> leadingArgs;   // the rest of lsp-server's words
+        std::vector<std::string> extraArgs;     // lsp-args
+        ResolvedServerSettings settings;        // what applied, with origins
+    };
+    /// nullopt with `err` empty: no server is known for `lang`. nullopt
+    /// with `err` set: a configured command cannot run (its binary is
+    /// missing or not executable); `err` names the setting and where it
+    /// was written. There is no fallback to the built-in server then:
+    /// a typo must not quietly run a different server.
+    static std::optional<ServerCommand> serverCommand(Language lang,
+                                                      const std::string& workspacePath,
+                                                      std::string& err);
 
     /// Command-line arguments the server for `lang` always needs in
     /// `workspacePath` (what `start()` passes, less what

@@ -265,13 +265,30 @@ log = /home/me/.scrutiny/agent.log
 .RE
 .fi
 .PP
-Clients such as Scrutiny and the Emacs client write this file beside
-the agent binary as
+Clients write this file beside the agent binary at bootstrap, Scrutiny
+as
 .IB installDir /scrutiny-agent.conf
-at bootstrap and start the agent with
+and the Emacs client as
+.IB installDir /scrutiny-emacs.conf ,
+and start the agent with
 .B \-\-config
-pointing at it, so the policy lives on the host and every client using
-that install directory agrees on it.
+pointing at theirs, so the policy lives on the host.
+.PP
+The file also chooses language servers:
+.B lsp\-server
+.I language
+=
+.I command
+runs a different binary (or a wrapper command) for a language, and
+.B lsp\-args
+.I language
+=
+.I flags
+adds flags after the built-in ones; under a
+.BI [ path ]
+line they apply only to workspaces at or under that path.
+See
+.BR scrutiny-agent.conf (5).
 Scrutiny writes
 .B scrutiny\-managed = true
 into the files it generates and never rewrites a file that does not
@@ -619,7 +636,7 @@ Common parameters:
 (the project root),
 .I language
 (an integer: 1 rust, 2 python, 3 javascript, 4 typescript, 5 go,
-6 cpp, 7 c, 8 swift),
+6 cpp, 7 c, 8 swift, 9 java),
 .I filePath
 (absolute on the host, or relative to
 .IR workspacePath )
@@ -632,7 +649,12 @@ and
 One server session per (workspace, language) is spawned on first use
 (rust-analyzer, pylsp, typescript-language-server, gopls, clangd,
 sourcekit-lsp, jdtls, looked up on
-.BR PATH ).
+.BR PATH ,
+or the command the
+.B lsp\-server
+setting names, with any
+.B lsp\-args
+after the built-in flags).
 Before a server starts the agent prepares the workspace: for C and C++
 it finds or generates a
 .B compile_commands.json

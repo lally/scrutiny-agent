@@ -538,6 +538,26 @@ EXISTING.  Returns (APP-FILE-AFTER ROOTS WARNINGS)."
     (should (equal (nth 1 result) '(mine)))
     (should-not (nth 2 result))))
 
+(ert-deftest scrutiny-agent-ignored-config-lines-are-shown ()
+  :tags '(integration)
+  (skip-unless (getenv "SCRUTINY_AGENT_BIN"))
+  ;; A typo in the config (here an LSP setting for a language without a
+  ;; server) must reach the user, not only the agent's stderr.
+  (let ((warnings nil))
+    (cl-letf (((symbol-function 'display-warning)
+               (lambda (_type text &rest _) (push text warnings))))
+      (scrutiny-agent-tests--with-config
+          (lambda (root)
+            (format "allow-root = %s\nlsp-server cobol = /x\n" root))
+          (conn install root)
+        (ignore conn root)
+        (should (= (length warnings) 1))
+        (should (string-search "ignored 1 config line" (car warnings)))
+        (should (string-search
+                 (concat (expand-file-name scrutiny-agent-config-name install)
+                         ":2: unknown language 'cobol'")
+                 (car warnings)))))))
+
 (ert-deftest scrutiny-agent-config-is-not-resent-when-unchanged ()
   :tags '(integration)
   (skip-unless (getenv "SCRUTINY_AGENT_BIN"))
