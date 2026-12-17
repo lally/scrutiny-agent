@@ -233,6 +233,40 @@ void testLoadFile() {
     CHECK(!found && s.empty(), "loading a missing file replaces what was there with nothing");
 }
 
+// A line under a malformed or empty section belongs to no path; it
+// must not fall through to the section before it -- here the host-wide
+// one, which would apply a setting meant for one checkout everywhere.
+void testLoadFileSkipsLinesUnderABadSection() {
+    TempHome home;
+    const fs::path conf = home.dir.path / "lsp.conf";
+    write(conf,
+          "lsp-args cpp = --global\n"
+          "[]\n"
+          "lsp-server cpp = /from-empty-section\n"
+          "[unclosed\n"
+          "lsp-args cpp = --from-unclosed\n"
+          "[~/src/ok]\n"
+          "lsp-args go = --ok\n");
+    ServerSettings s;
+    bool found = false;
+    std::vector<std::string> errors;
+    s.loadFile(conf.string(), found, errors);
+    auto r = s.resolve(Language::Cpp, home.dir.path.string());
+    CHECK(r.command.empty(), "a line under [] applies nowhere");
+    CHECK(r.extraArgs == Words({"--global"}), "a line under [unclosed applies nowhere");
+    CHECK(errors.size() == 4, "both sections and both lines under them reported, got " +
+                                  std::to_string(errors.size()));
+    if (errors.size() == 4) {
+        CHECK(errors[1].find(":3:") != std::string::npos &&
+                  errors[1].find("ignor") != std::string::npos, errors[1]);
+        CHECK(errors[3].find(":5:") != std::string::npos, errors[3]);
+    }
+    fs::create_directories(home.dir.path / "src" / "ok");
+    CHECK(s.resolve(Language::Go, (home.dir.path / "src" / "ok").string()).extraArgs ==
+              Words({"--ok"}),
+          "a good section after a bad one applies");
+}
+
 void testServerCommand() {
     TempHome home;
     const fs::path ws = home.dir.path / "ws";
@@ -334,6 +368,7 @@ int main() {
     testResolveGlobalAndSections();
     testExpandSettingPath();
     testLoadFile();
+    testLoadFileSkipsLinesUnderABadSection();
     testServerCommand();
     testCApi();
     if (g_failures == 0) std::cout << "lsp_server_settings_tests: all passed" << std::endl;

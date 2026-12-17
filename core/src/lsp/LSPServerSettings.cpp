@@ -220,6 +220,7 @@ void ServerSettings::loadFile(const std::string& path, bool& found,
     found = static_cast<bool>(in);
     if (!found) return;
     std::string line, section;
+    bool badSection = false;
     int lineNo = 0;
     while (std::getline(in, line)) {
         ++lineNo;
@@ -227,14 +228,26 @@ void ServerSettings::loadFile(const std::string& path, bool& found,
         trim(line);
         if (line.empty()) continue;
         const std::string where = path + ":" + std::to_string(lineNo);
+        // A malformed or empty section names no path: the lines under
+        // it apply nowhere (as in the agent's own parser), never to the
+        // section before it.
         if (line.front() == '[') {
+            badSection = false;
             if (line.back() != ']') {
-                errors.push_back(where + ": a section is [<path>]");
+                errors.push_back(where + ": a section is [<path>]; ignoring the lines under it");
+                badSection = true;
                 continue;
             }
             section = line.substr(1, line.size() - 2);
             trim(section);
-            if (section.empty()) errors.push_back(where + ": empty [path] section");
+            if (section.empty()) {
+                errors.push_back(where + ": empty [path] section; ignoring the lines under it");
+                badSection = true;
+            }
+            continue;
+        }
+        if (badSection) {
+            errors.push_back(where + ": under a malformed section; ignoring");
             continue;
         }
         const auto eq = line.find('=');
