@@ -261,7 +261,7 @@ A small file:
 allow-root = src             # relative: ~/src
 allow-root = /srv/repos
 git-exec-preset = read-only
-log = /home/me/.scrutiny-agent/agent.log
+log = /home/me/.scrutiny/agent.log
 .RE
 .fi
 .PP
@@ -1135,7 +1135,7 @@ with magit-level git access and an info log:
 $ scrutiny-agent \-\-rpc\-stdio \e
       \-\-allow\-root src \-\-allow\-root /srv/repos \e
       \-\-git\-exec\-preset magit \e
-      \-\-log ~/.scrutiny-agent/agent.log \-\-log\-level info
+      \-\-log ~/.scrutiny/agent.log \-\-log\-level info
 .RE
 .fi
 .PP

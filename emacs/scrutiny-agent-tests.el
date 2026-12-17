@@ -330,6 +330,66 @@
   (should (equal (scrutiny-agent--string-sha256 "abc")
                  "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")))
 
+;; The Scrutiny Mac app shares the install dir and rewrites a config
+;; file that says `scrutiny-managed = true' on every connection.  This
+;; client must agree with it, and with the agent, about which files those
+;; are: the cases are the app's own `testManagedDecisionInShellMatchesSwift'.
+(ert-deftest scrutiny-agent-config-script-leaves-scrutinys-file-alone ()
+  (let ((dir (make-temp-file "scra-managed" t))
+        (cases '(("scrutiny-managed = true\n" . t)
+                 ("allow-root = /srv\nscrutiny-managed = true   # written by Scrutiny\n" . t)
+                 ("scrutiny-managed=true\n" . t)
+                 ("  Scrutiny-Managed = yes\n" . t)
+                 ("scrutiny-managed = 1\n" . t)
+                 ("scrutiny-managed\n" . t)
+                 ("scrutiny-managed # bare, with a comment\n" . t)
+                 ("scrutiny-managed = false\n" . nil)
+                 ("scrutiny-managed = no # off\n" . nil)
+                 ("scrutiny-managed = 0\n" . nil)
+                 ("# scrutiny-managed = true\n" . nil)
+                 ("allow-root = /srv\n" . nil)
+                 ("" . nil)
+                 ("scrutiny-managed = true\nscrutiny-managed = false\n" . nil)
+                 ("scrutiny-managed = false\nscrutiny-managed = true\n" . t)
+                 ("scrutiny-managed = maybe\n" . t)
+                 ("scrutiny-managed-not = true\n" . nil)
+                 ("xscrutiny-managed = true\n" . nil))))
+    (unwind-protect
+        (dolist (c cases)
+          (with-temp-file (expand-file-name "scrutiny-agent.conf" dir)
+            (insert (car c)))
+          (let ((out (with-temp-buffer
+                       (call-process "sh" nil t nil "-c"
+                                     (scrutiny-agent--config-script
+                                      dir "scrutiny-agent.conf" "cafe"))
+                       (string-trim (buffer-string)))))
+            (should (equal (cons (car c) out)
+                           (cons (car c)
+                                 (if (cdr c) "__SCRA_CFG__ SCRUTINY"
+                                   (concat "__SCRA_CFG__ "
+                                           (scrutiny-agent--string-sha256
+                                            (car c)))))))))
+      (delete-directory dir t))
+    ;; No file at all is still "install one".
+    (should (equal (with-temp-buffer
+                     (call-process "sh" nil t nil "-c"
+                                   (scrutiny-agent--config-script
+                                    (expand-file-name "absent" dir)
+                                    "scrutiny-agent.conf" "cafe"))
+                     (string-trim (buffer-string)))
+                   "__SCRA_CFG__ MISSING"))))
+
+(ert-deftest scrutiny-agent-default-install-dir-is-scrutinys ()
+  ;; One directory per host for both clients: the app's default.
+  (should (equal (default-value 'scrutiny-agent-install-dir) "$HOME/.scrutiny")))
+
+(ert-deftest scrutiny-agent-default-config-name-is-its-own ()
+  ;; Not the app's file, and not one the app's Uninstall removes
+  ;; (`rm -f <dir>/scrutiny-agent-*').
+  (let ((name (default-value 'scrutiny-agent-config-name)))
+    (should-not (equal name "scrutiny-agent.conf"))
+    (should-not (string-prefix-p "scrutiny-agent-" name))))
+
 (defmacro scrutiny-agent-tests--with-config (config varlist &rest body)
   "Bootstrap a host with CONFIG and bind (CONN INSTALL ROOT) for BODY."
   (declare (indent 2) (debug t))
@@ -363,7 +423,8 @@
       (should (equal (append (plist-get fsa :allowedRoots) nil) (list root)))
       (should (eq (plist-get fsa :writable) t)))
     (should (member "git.exec" (scrutiny-agent--conn-capabilities conn)))
-    (should (file-exists-p (expand-file-name "scrutiny-agent.conf" install)))))
+    (should (file-exists-p (expand-file-name scrutiny-agent-config-name
+                                             install)))))
 
 ;; The regression this guards: every other config test names an absolute
 ;; temp directory as the install dir, so none of them noticed that the
@@ -394,9 +455,88 @@
             (should (eq (plist-get fsa :writable) t)))
           (should (member "git.exec" (scrutiny-agent--conn-capabilities conn)))
           (should (member "fs.writeFile"
-                          (scrutiny-agent--conn-capabilities conn))))
+                          (scrutiny-agent--conn-capabilities conn)))
+          ;; ... and it went where the Scrutiny app looks.
+          (should (file-exists-p
+                   (expand-file-name
+                    (concat ".scrutiny/" scrutiny-agent-config-name) home))))
       (scrutiny-agent-disconnect "homecfg")
       (delete-directory home t))))
+
+(defun scrutiny-agent-tests--connect-over-existing-config (existing config-name)
+  "Connect with a config of this client's own, named CONFIG-NAME, into an
+install dir whose `scrutiny-agent.conf' (the Scrutiny app's name) holds
+EXISTING.  Returns (APP-FILE-AFTER ROOTS WARNINGS)."
+  (let* ((scrutiny-agent-config-name config-name)
+         (install (make-temp-file "scra-shared-install" t))
+         (mine (file-truename (make-temp-file "scra-shared-mine" t)))
+         (theirs (file-truename (make-temp-file "scra-shared-theirs" t)))
+         (file (expand-file-name "scrutiny-agent.conf" install))
+         (scrutiny-agent-default-config
+          (format "allow-root = %s\nallow-write\ngit-exec-preset = magit\n" mine))
+         (scrutiny-agent-hosts
+          `(("shared" :transport "sh" :install-dir ,install
+             :local-binary ,(getenv "SCRUTINY_AGENT_BIN"))))
+         (warnings nil))
+    (with-temp-file file (insert (format existing theirs)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'display-warning)
+                   (lambda (_type text &rest _) (push text warnings))))
+          (let* ((conn (scrutiny-agent-connect "shared"))
+                 (fsa (plist-get (scrutiny-agent-request
+                                  conn "meta.capabilities" nil)
+                                 :fileSystemAccess))
+                 (roots (append (plist-get fsa :allowedRoots) nil)))
+            (list (with-temp-buffer (insert-file-contents file) (buffer-string))
+                  (mapcar (lambda (r) (if (equal r theirs) 'theirs
+                                        (if (equal r mine) 'mine r)))
+                          roots)
+                  warnings)))
+      (scrutiny-agent-disconnect "shared")
+      (dolist (d (list install mine theirs)) (delete-directory d t)))))
+
+(ert-deftest scrutiny-agent-keeps-its-own-config-beside-scrutinys ()
+  :tags '(integration)
+  (skip-unless (getenv "SCRUTINY_AGENT_BIN"))
+  ;; The default: one install dir, two config files.  Nothing to set up,
+  ;; and neither client's policy leaks into the other's.
+  (let* ((existing "# written by Scrutiny\nscrutiny-managed = true\nallow-root = %s\n")
+         (result (scrutiny-agent-tests--connect-over-existing-config
+                  existing (default-value 'scrutiny-agent-config-name))))
+    (should (string-prefix-p "# written by Scrutiny\nscrutiny-managed = true\n"
+                             (nth 0 result)))
+    (should (equal (nth 1 result) '(mine)))
+    (should-not (nth 2 result))))
+
+;; Opting in to the app's file: it wins and is never overwritten.
+(ert-deftest scrutiny-agent-never-overwrites-scrutinys-config ()
+  :tags '(integration)
+  (skip-unless (getenv "SCRUTINY_AGENT_BIN"))
+  (let* ((existing "# written by Scrutiny\nscrutiny-managed = true\nallow-root = %s\n")
+         (result (scrutiny-agent-tests--connect-over-existing-config
+                  existing "scrutiny-agent.conf")))
+    ;; The app's file is untouched and the agent runs with it ...
+    (should (string-prefix-p "# written by Scrutiny\nscrutiny-managed = true\n"
+                             (nth 0 result)))
+    (should (equal (nth 1 result) '(theirs)))
+    ;; ... and the user is told what that costs here (the app's config
+    ;; grants no writes and, here, no git.exec), not left with silent TRAMP.
+    (should (= (length (nth 2 result)) 1))
+    (should (string-search "file writes and git.exec off" (car (nth 2 result))))
+    (should (string-search ":install-dir" (car (nth 2 result))))))
+
+(ert-deftest scrutiny-agent-overwrites-a-config-scrutiny-gave-up ()
+  :tags '(integration)
+  (skip-unless (getenv "SCRUTINY_AGENT_BIN"))
+  ;; `scrutiny-managed = false' hands the file to the host, and this
+  ;; client then installs its own over it, as it does over any file
+  ;; that is not its own.
+  (let ((result (scrutiny-agent-tests--connect-over-existing-config
+                 "scrutiny-managed = false\nallow-root = %s\n"
+                 "scrutiny-agent.conf")))
+    (should-not (string-search "scrutiny-managed" (nth 0 result)))
+    (should (equal (nth 1 result) '(mine)))
+    (should-not (nth 2 result))))
 
 (ert-deftest scrutiny-agent-config-is-not-resent-when-unchanged ()
   :tags '(integration)
@@ -461,7 +601,7 @@
           (should (equal (append (plist-get fsa :allowedRoots) nil)
                          (list root)))
           (should-not (file-exists-p
-                       (expand-file-name "scrutiny-agent.conf" install))))
+                       (expand-file-name scrutiny-agent-config-name install))))
       (scrutiny-agent-disconnect "none")
       (delete-directory install t)
       (delete-directory root t))))

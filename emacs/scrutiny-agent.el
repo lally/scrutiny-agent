@@ -62,8 +62,9 @@ integration).  PLIST keys:
                  just \"sh\" for a local agent.  The shell must be on
                  pipes: Teleport gives a plain \"tsh ssh devbox\" a
                  terminal, which the bootstrap detects and refuses.
-  :install-dir   remote directory for the agent binary, a shell
-                 expression (default \"$HOME/.scrutiny-agent\").
+  :install-dir   remote directory for the agent binary and its config,
+                 a shell expression (default
+                 `scrutiny-agent-install-dir').
   :agent-args    list of extra agent argv strings, e.g.
                  (\"--allow-root\" \"src\" \"--log\" \"agent.log\").
   :local-binary  a locally built agent binary to stream instead of
@@ -605,9 +606,16 @@ log-level = info
 "
   "Default agent config streamed to a host that has none.
 
-Written to `<install-dir>/scrutiny-agent.conf' during bootstrap and
-passed to the agent as `--config'.  Nil sends nothing, leaving the
-host's existing file (or the exec line alone) in charge.
+Written to `<install-dir>/<scrutiny-agent-config-name>' during
+bootstrap and passed to the agent as `--config'.  Nil sends nothing,
+leaving the host's existing file (or the exec line alone) in charge.
+
+The Scrutiny Mac app keeps its own config, `scrutiny-agent.conf', in
+the same install dir, so each client runs the agent with its own
+policy.  If `scrutiny-agent-config-name' is set to share the app's
+file, a file that says `scrutiny-managed = true' is never overwritten:
+the agent runs with it as is, this config (and a host's `:config') is
+not applied, and a warning names what that file leaves off.
 
 The point of a file rather than more `:agent-args' is that the policy
 then lives on the server: it is reviewable there, it survives
@@ -618,19 +626,51 @@ A host's own `:config' overrides this, and `:agent-args' still
 applies on top of whichever file is used."
   :type '(choice (const :tag "Send nothing" nil) string))
 
-(defcustom scrutiny-agent-config-name "scrutiny-agent.conf"
-  "File name for the agent config inside the remote install directory."
+(defcustom scrutiny-agent-config-name "scrutiny-emacs.conf"
+  "File name for the agent config inside the remote install directory.
+The default is this client's own file beside the Scrutiny Mac app's
+`scrutiny-agent.conf', so the two clients share the agent binary but
+not their policy: Emacs gets file writes and magit's git commands
+whatever the app's settings say.  Set it to \"scrutiny-agent.conf\" to
+share the app's file instead; the app's file then wins (see
+`scrutiny-agent-default-config').  Never name it `scrutiny-agent-*':
+the app's Uninstall removes every such file from the install dir."
   :type 'string)
+
+(defcustom scrutiny-agent-install-dir "$HOME/.scrutiny"
+  "Remote directory for the agent binary and config, a shell expression.
+A host's `:install-dir' overrides it.  The default is the Scrutiny Mac
+app's, so a host both clients use holds one copy of each agent version.
+Each client keeps its own config file there (see
+`scrutiny-agent-config-name').
+Earlier versions defaulted to \"$HOME/.scrutiny-agent\"; set this, or
+a host's `:install-dir', to that to keep using an existing install."
+  :type 'string)
+
+(defconst scrutiny-agent--scrutiny-managed-test
+  (concat "grep -i -E '^[[:space:]]*scrutiny-managed"
+          "([[:space:]]*=.*|[[:space:]]*(#.*)?)$' \"$C\" 2>/dev/null"
+          " | tail -n 1 | grep -q -v -E '=[[:space:]]*(false|no|0)[[:space:]]*(#.*)?$'")
+  "Shell test: exit 0 when the config file `$C' is the Scrutiny app's.
+True when its last `scrutiny-managed' line is, the way the agent reads
+it: key case-insensitive, `#' comments, a bare key means true, only
+false/no/0 are false.  The same pipeline as the app's
+`AgentConfigFile.shellManagedTest', so both clients agree on whose
+file it is.")
 
 (defun scrutiny-agent--config-script (install-dir config-name expected-hash)
   "Shell command reporting whether the installed config matches.
-Prints `__SCRA_CFG__ OK' when it does, else `__SCRA_CFG__ <hash>'."
+Prints `__SCRA_CFG__ OK' when it does, `__SCRA_CFG__ SCRUTINY' when
+the file is the Scrutiny app's (left alone), else
+`__SCRA_CFG__ <hash>'."
   (format (concat "D=\"%s\"; C=\"$D/%s\"; "
+                  "if [ -f \"$C\" ] && " scrutiny-agent--scrutiny-managed-test
+                  "; then echo \"__SCRA_CFG__ SCRUTINY\"; else "
                   "if [ -f \"$C\" ]; then "
                   "H=$( (sha256sum \"$C\" 2>/dev/null || shasum -a 256 \"$C\") "
                   "| awk '{print $1}'); else H=MISSING; fi; "
                   "if [ \"$H\" = \"%s\" ]; then echo \"__SCRA_CFG__ OK\"; "
-                  "else echo \"__SCRA_CFG__ $H\"; fi")
+                  "else echo \"__SCRA_CFG__ $H\"; fi; fi")
           install-dir config-name expected-hash))
 
 (defun scrutiny-agent--config-install-script (install-dir config-name)
@@ -776,8 +816,10 @@ diagnosis, not a timeout: fail at once, naming the fix."
 
 Nil when the host asked for no config, in which case the exec line
 carries the whole policy.  Hash-gated like the binary: an unchanged
-config costs one echo rather than a transfer, so edits made on the
-server survive reconnects."
+config costs one echo rather than a transfer.  A file on the host
+that differs from the config is replaced, so edits belong in the
+client's config.  A file the Scrutiny app manages is never replaced:
+its path is returned and the agent runs with it."
   (let ((config (if (plist-member host-plist :config)
                     (plist-get host-plist :config)
                   scrutiny-agent-default-config)))
@@ -788,31 +830,34 @@ server survive reconnects."
          proc (concat (scrutiny-agent--config-script
                        install-dir scrutiny-agent-config-name chash)
                       "\n"))
-        (unless (string= (scrutiny-agent--wait-line
-                          proc state "__SCRA_CFG__" 30)
-                         "OK")
-          (message "scrutiny-agent[%s]: installing config (%s)..."
-                   name scrutiny-agent-config-name)
-          (process-send-string
-           proc (concat (scrutiny-agent--config-install-script
-                         install-dir scrutiny-agent-config-name)
-                        "\n"))
-          (dolist (chunk (scrutiny-agent--split-bytes
-                          (base64-encode-string
-                           (encode-coding-string config 'utf-8) t)
-                          4096))
-            (process-send-string proc chunk)
-            (process-send-string proc "\n"))
-          (process-send-string proc "__SCRCFG64__\n")
-          (process-send-string
-           proc (concat (scrutiny-agent--config-epilogue
-                         install-dir scrutiny-agent-config-name chash)
-                        "\n"))
-          (let ((done (scrutiny-agent--wait-line
-                       proc state "__SCRA_CFGDONE__" 60)))
-            (unless (string= done "OK")
-              (error "Scrutiny-agent: config install mismatch (got %s)"
-                     done))))
+        (pcase (scrutiny-agent--wait-line proc state "__SCRA_CFG__" 30)
+          ("OK" nil)
+          ("SCRUTINY"
+           (message "scrutiny-agent[%s]: %s/%s is the Scrutiny app's config; using it as is"
+                    name install-dir scrutiny-agent-config-name))
+          (_
+           (message "scrutiny-agent[%s]: installing config (%s)..."
+                    name scrutiny-agent-config-name)
+           (process-send-string
+            proc (concat (scrutiny-agent--config-install-script
+                          install-dir scrutiny-agent-config-name)
+                         "\n"))
+           (dolist (chunk (scrutiny-agent--split-bytes
+                           (base64-encode-string
+                            (encode-coding-string config 'utf-8) t)
+                           4096))
+             (process-send-string proc chunk)
+             (process-send-string proc "\n"))
+           (process-send-string proc "__SCRCFG64__\n")
+           (process-send-string
+            proc (concat (scrutiny-agent--config-epilogue
+                          install-dir scrutiny-agent-config-name chash)
+                         "\n"))
+           (let ((done (scrutiny-agent--wait-line
+			proc state "__SCRA_CFGDONE__" 60)))
+             (unless (string= done "OK")
+               (error "Scrutiny-agent: config install mismatch (got %s)"
+                      done)))))
         (format "%s/%s" install-dir scrutiny-agent-config-name)))))
 
 (defun scrutiny-agent--bootstrap (proc host-plist name)
@@ -820,7 +865,7 @@ server survive reconnects."
 remote shell has exec'd the agent (the pipe then speaks JSON-RPC)."
   (let* ((state (cons "" nil))
          (install-dir (or (plist-get host-plist :install-dir)
-                          "$HOME/.scrutiny-agent")))
+                          scrutiny-agent-install-dir)))
     (set-process-filter proc (lambda (_p out)
                                (setcar state (concat (car state) out))))
     ;; 1. Probe OS/arch (marker survives login banners/motd noise).
@@ -929,7 +974,7 @@ at it if this platform is expected to work"
                       install-dir bname
                       ;; Double-quoted, exactly like the binary beside
                       ;; it: INSTALL-DIR is a shell expression (the
-                      ;; default is "$HOME/.scrutiny-agent") and must be
+                      ;; default is "$HOME/.scrutiny") and must be
                       ;; expanded by the remote shell.  Quoting it with
                       ;; `shell-quote-argument' escaped the `$', so the
                       ;; agent was handed a literal "$HOME/..." path,
@@ -1049,6 +1094,37 @@ on defaults: %s, git.exec %s.  Saves and git will fall back to TRAMP."
                (if (member "git.exec"
                            (scrutiny-agent--conn-capabilities conn))
                    "on" "OFF"))
+       :warning))
+    (when (eq (plist-get (plist-get hello :config) :scrutinyManaged) t)
+      (scrutiny-agent--report-scrutiny-config conn name))))
+
+(defun scrutiny-agent--report-scrutiny-config (conn name)
+  "Say what the Scrutiny app's config, which the agent runs with, leaves off.
+Its file is shared with the app and never overwritten, so this
+client's own config is not applied; a host where that costs saves or
+magit gets a warning naming both ways out."
+  (let* ((caps (scrutiny-agent--conn-capabilities conn))
+         (off (delq nil (list (unless (member "fs.writeFile" caps)
+                                "file writes")
+                              (unless (member "git.exec" caps)
+                                "git.exec")))))
+    (scrutiny-agent--log conn "running with the Scrutiny app's config; off: %S"
+                         off)
+    (when off
+      (display-warning
+       'scrutiny-agent
+       (format "%s: the agent runs with the Scrutiny app's config file \
+\(scrutiny-managed = true), which this client never overwrites, so \
+`scrutiny-agent-default-config' is not applied here.  That file leaves \
+%s off, so %s fall back to TRAMP.  Give this host its own \
+`:install-dir', or leave `scrutiny-agent-config-name' at its default, \
+to use this client's config there%s."
+               name (string-join off " and ")
+               (if (cdr off) "saves and git" (if (equal off '("git.exec")) "git commands" "saves"))
+               (if (member "git.exec" off)
+                   ", or set \"Git commands via agent\" to Full for the host \
+in Scrutiny's Settings > Remote Hosts"
+                 ""))
        :warning))))
 
 (defun scrutiny-agent--on-disconnect (conn)

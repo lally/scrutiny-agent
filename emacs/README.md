@@ -139,10 +139,29 @@ you have locally.
 ### The config sent to the host
 
 During bootstrap the client also streams an agent config file to
-`<install-dir>/scrutiny-agent.conf` and passes it as `--config`. It is
-hash-gated like the binary, so reconnecting costs an echo rather than
-a transfer, and it is only rewritten when the client's own default
-changes — edit it on the server and your edits stay.
+`<install-dir>/scrutiny-emacs.conf` (`scrutiny-agent-config-name`) and
+passes it as `--config`. It is hash-gated like the binary, so
+reconnecting costs an echo rather than a transfer. It is rewritten
+whenever the file on the host differs from the client's config, so
+change the config here, not on the host.
+
+The install dir defaults to `$HOME/.scrutiny` (`scrutiny-agent-install-dir`),
+the same directory the Scrutiny Mac app uses, so a host both clients
+reach holds one copy of each agent version. Each client keeps its own
+config file there: the app's is `scrutiny-agent.conf`, written from its
+Remote Hosts settings, and Emacs's is `scrutiny-emacs.conf`. Nothing
+needs setting up, and Emacs keeps file writes and magit's git commands
+whatever the app allows. (The install dir used to be
+`$HOME/.scrutiny-agent`; set `scrutiny-agent-install-dir` or a host's
+`:install-dir` to that to keep an existing install.)
+
+To run with the app's policy instead, set `scrutiny-agent-config-name`
+to `"scrutiny-agent.conf"`. The app's file then wins: one that says
+`scrutiny-managed = true` is never overwritten, the agent runs with it
+as is, and when it leaves file writes or `git.exec` off (the app never
+allows writes) the client warns that saves or git go through TRAMP.
+Don't name the file `scrutiny-agent-*`: the app's Uninstall removes
+those.
 
 `scrutiny-agent-remote-setup` generates it from `:roots` and the
 options below. Otherwise `scrutiny-agent-default-config` is the
