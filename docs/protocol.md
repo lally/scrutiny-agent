@@ -70,8 +70,8 @@ itself instead of surfacing as a timeout at the handshake.
 | # | Step | Sent | Reply |
 | --- | --- | --- | --- |
 | 1 | **Probe the platform** | `echo __SCRA_PROBE__ $(uname -s) $(uname -m)` | `__SCRA_PROBE__ Linux x86_64` |
-| 2 | **Check what is installed** | sha256 the installed binary | `__SCRA_ST__ OK` \| `__SCRA_ST__ <hash>` \| `__SCRA_ST__ MISSING` |
-| 3 | **Install** (only if 2 was not `OK`) | base64 heredoc, then hash-gate and atomic rename | `__SCRA_INST__ OK` \| `__SCRA_INST__ <hash>` |
+| 2 | **Check what is installed** | sha256 the installed binary; when it does not match, also whether `head -c` and `gzip` work there | `__SCRA_ST__ OK` \| `__SCRA_ST__ <hash>\|MISSING [hc] [gz]` |
+| 3 | **Install** (only if 2 was not `OK`) | with `hc`: one line that prints `__SCRA_RECV__ OK`, reads exactly N bytes with `head -c` (through `gzip -dc` with `gz` and a local gzip), then hash-gates and renames; the bytes are sent only after `__SCRA_RECV__`. Without `hc`: a base64 heredoc, then the same hash-gate | `__SCRA_RECV__ OK` (with `hc`), then `__SCRA_INST__ OK` \| `__SCRA_INST__ <hash>` |
 | 4 | **Verify it runs** | `"$B" --version` | `__SCRA_VERIFY__ <status> <output>` |
 | 5 | **Install the config** (hash-gated like 2/3) | base64 heredoc | `__SCRA_CFG__ …`, `__SCRA_CFGDONE__ OK` |
 | 6 | **Hand over** | `echo __SCRA_EXEC__; exec "$B" --rpc-stdio …` | `__SCRA_EXEC__` |

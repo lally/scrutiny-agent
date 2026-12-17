@@ -84,8 +84,11 @@ shell:
    Spellings are normalized, so `amd64` and `x86_64` are the same
    thing, as are `arm64` and `aarch64`.
 2. **Check** the sha256 of whatever binary is already installed.
-3. **Install** — only on a mismatch — by streaming the right binary as
-   a base64 heredoc, hash-gated, then renamed into place atomically.
+3. **Install** — only on a mismatch — by sending the right binary,
+   hash-gated, then renamed into place atomically. Where the host has
+   `head -c` it reads exactly the binary's bytes off the pipe, gzip'd
+   when both ends have gzip (5 MB rather than 18 MB of base64; about a
+   second on a fast link); otherwise a base64 heredoc.
 4. **Verify** by running `--version` on the far end. This is the step
    that turns "it hangs" into a sentence: a wrong architecture, a
    failed dynamic link, or a truncated transfer is reported

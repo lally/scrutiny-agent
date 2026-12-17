@@ -553,14 +553,116 @@ library it needs, is missing: %s" output))
 (defun scrutiny-agent--bootstrap-script (install-dir binary-name expected-hash)
   "Shell command that reports the install state of BINARY-NAME.
 Prints `__SCRA_ST__ OK' when the installed binary matches
-EXPECTED-HASH, else `__SCRA_ST__ <got-or-MISSING>'."
+EXPECTED-HASH, else `__SCRA_ST__ <got-or-MISSING> [hc] [gz]': `hc'
+when `head -c' works there and `gz' when `gzip' does, which decide
+how the binary is sent (see `scrutiny-agent--send-binary').  Asked
+in the same round trip, and only when an install is due."
   (format (concat "D=\"%s\"; B=\"$D/%s\"; "
                   "if [ -x \"$B\" ]; then "
                   "H=$( (sha256sum \"$B\" 2>/dev/null || shasum -a 256 \"$B\") "
                   "| awk '{print $1}'); else H=MISSING; fi; "
                   "if [ \"$H\" = \"%s\" ]; then echo \"__SCRA_ST__ OK\"; "
-                  "else echo \"__SCRA_ST__ $H\"; fi")
+                  "else T=; "
+                  "[ \"$(printf abc | head -c 2 2>/dev/null)\" = ab ] && T=\"$T hc\"; "
+                  "[ \"$(printf abc | gzip -c 2>/dev/null | gzip -dc 2>/dev/null)\" = abc ] "
+                  "&& T=\"$T gz\"; "
+                  "echo \"__SCRA_ST__ $H$T\"; fi")
           install-dir binary-name expected-hash))
+
+(defun scrutiny-agent--receive-script (install-dir binary-name size gzip
+                                                   expected-hash)
+  "Shell line that receives exactly SIZE bytes into BINARY-NAME.
+Prints `__SCRA_RECV__ OK' once the install directory exists and the
+shell is about to read; the client sends the bytes only then.  The
+shell has read this whole line and nothing after it (the client sent
+nothing more), so `head -c' -- not the shell -- reads the bytes,
+straight from the pipe and in large blocks.  A heredoc instead has
+the shell parse every line of it: slow in bash, and silent while it
+does, which costs Emacs a 20 ms stall each time the pipe fills.
+GZIP non-nil means the bytes are gzip'd.  The install epilogue runs
+on the same line, so nothing is sent after the bytes until it has
+answered `__SCRA_INST__': a `head' that reads ahead of SIZE (stdio
+buffering) finds nothing extra to take."
+  (format (concat "D=\"%s\"; B=\"$D/%s\"; "
+                  "if mkdir -p \"$D\"; then echo \"__SCRA_RECV__ OK\"; "
+                  "head -c %d %s> \"$B.tmp\"; %s; "
+                  "else echo \"__SCRA_RECV__ FAIL\"; fi")
+          install-dir binary-name size (if gzip "| gzip -dc " "")
+          (scrutiny-agent--install-epilogue install-dir binary-name
+                                            expected-hash)))
+
+(defvar scrutiny-agent--gzip-cache nil
+  "(HASH . GZIPPED-BYTES) of the last binary compressed for sending.")
+
+(defun scrutiny-agent--gzip-bytes (file hash)
+  "FILE's bytes gzip'd by the local gzip, or nil when there is none.
+Cached by HASH: compressing the agent takes about half a second,
+installing it again (another host, a fresh install dir) should not."
+  (if (equal (car scrutiny-agent--gzip-cache) hash)
+      (cdr scrutiny-agent--gzip-cache)
+    (when-let ((gzip (executable-find "gzip")))
+      (with-temp-buffer
+        (set-buffer-multibyte nil)
+        (when (eq 0 (let ((coding-system-for-read 'binary))
+                      (call-process gzip file t nil "-c" "-6")))
+          (setq scrutiny-agent--gzip-cache (cons hash (buffer-string)))
+          (cdr scrutiny-agent--gzip-cache))))))
+
+(defun scrutiny-agent--send-bytes (proc bytes)
+  "Write unibyte BYTES to PROC in 4 KiB pieces.
+Emacs writes to a pipe without blocking; when the pipe is full it
+waits up to 20 ms for any process output before retrying, and the
+receiving end says nothing until it is done.  Larger writes hit that
+far more often: 13 MB in one string takes seconds, in 4 KiB pieces a
+fraction of one."
+  (let ((off 0) (len (length bytes)))
+    (while (< off len)
+      (process-send-string proc (substring bytes off (min len (+ off 4096))))
+      (setq off (+ off 4096)))))
+
+(defun scrutiny-agent--send-binary (proc state name binary hash bname
+                                         install-dir tools)
+  "Install BINARY on the far end as BNAME, answering `__SCRA_INST__'.
+TOOLS is what the install-state check found there (`hc', `gz').
+With `head -c' the bytes go raw, or gzip'd when both ends have gzip:
+5 MB instead of 18 MB of base64 for today's agent.  Without it, a
+base64 heredoc, the shell reading every line."
+  (if (member "hc" tools)
+      (let* ((gz (and (member "gz" tools)
+                      (scrutiny-agent--gzip-bytes binary hash)))
+             (bytes (or gz (with-temp-buffer
+                             (set-buffer-multibyte nil)
+                             (insert-file-contents-literally binary)
+                             (buffer-string)))))
+        (message "scrutiny-agent[%s]: installing agent (%s, %.1f MB%s)..."
+                 name bname (/ (length bytes) 1e6) (if gz " gzip'd" ""))
+        (process-send-string
+         proc (concat (scrutiny-agent--receive-script
+                       install-dir bname (length bytes) gz hash)
+                      "\n"))
+        (unless (string= (scrutiny-agent--wait-line
+                          proc state "__SCRA_RECV__" 30)
+                         "OK")
+          (error "Scrutiny-agent[%s]: cannot create %s on the host"
+                 name install-dir))
+        (scrutiny-agent--send-bytes proc bytes))
+    (message "scrutiny-agent[%s]: installing agent (%s, base64)..." name bname)
+    (process-send-string
+     proc (concat (scrutiny-agent--install-script install-dir bname) "\n"))
+    ;; 4 KiB base64 lines: comfortably inside every shell's heredoc
+    ;; line handling.
+    (let ((b64 (with-temp-buffer
+                 (set-buffer-multibyte nil)
+                 (insert-file-contents-literally binary)
+                 (base64-encode-region (point-min) (point-max) t)
+                 (buffer-string))))
+      (dolist (chunk (scrutiny-agent--split-bytes b64 4096))
+        (process-send-string proc chunk)
+        (process-send-string proc "\n")))
+    (process-send-string proc "__SCRB64__\n")
+    (process-send-string
+     proc (concat (scrutiny-agent--install-epilogue install-dir bname hash)
+                  "\n"))))
 
 (defun scrutiny-agent--install-script (install-dir binary-name)
   "Shell prologue for streaming BINARY-NAME: consumes a base64 heredoc
@@ -586,9 +688,9 @@ into a tmp file (the epilogue then hash-gates and installs it)."
 # are applied too, and add to what is here.
 #
 # This file is the policy for THIS host: what the agent may read and
-# write, and which git subcommands it may run. Edit it on the server
-# and the change survives reconnects; the client only rewrites it when
-# its own default changes.
+# write, and which git subcommands it may run. Emacs rewrites it on
+# connect whenever it differs from `scrutiny-agent-default-config' (or
+# the host's :config), so change that rather than this file.
 
 # Filesystem sandbox. Relative paths anchor under $HOME. Nothing
 # outside these is readable or writable, whatever a client asks for.
@@ -898,27 +1000,13 @@ at it if this platform is expected to work"
       (process-send-string
        proc (concat (scrutiny-agent--bootstrap-script install-dir bname hash)
                     "\n"))
-      (let ((st (scrutiny-agent--wait-line proc state "__SCRA_ST__" 30)))
-        (unless (string= st "OK")
-          ;; 3. Stream the binary (base64 heredoc, hash-gated install).
-          (message "scrutiny-agent[%s]: installing agent (%s)..." name bname)
-          (process-send-string
-           proc (concat (scrutiny-agent--install-script
-                         install-dir bname) "\n"))
-          ;; 4 KiB base64 lines: comfortably inside every shell's
-          ;; heredoc line handling, still few enough sends to be fast.
-          (let ((b64 (with-temp-buffer
-                       (set-buffer-multibyte nil)
-                       (insert-file-contents-literally binary)
-                       (base64-encode-region (point-min) (point-max) t)
-                       (buffer-string))))
-            (dolist (chunk (scrutiny-agent--split-bytes b64 4096))
-              (process-send-string proc chunk)
-              (process-send-string proc "\n")))
-          (process-send-string proc "__SCRB64__\n")
-          (process-send-string
-           proc (concat (scrutiny-agent--install-epilogue
-                         install-dir bname hash) "\n"))
+      (let* ((st (split-string (scrutiny-agent--wait-line
+                                proc state "__SCRA_ST__" 30)))
+             (tools (cdr st)))
+        (unless (equal (car st) "OK")
+          ;; 3. Send the binary (hash-gated install).
+          (scrutiny-agent--send-binary proc state name binary hash bname
+                                       install-dir tools)
           (let ((inst (scrutiny-agent--wait-line proc state "__SCRA_INST__" 120)))
             (unless (string= inst "OK")
               (error "Scrutiny-agent: install hash mismatch (got %s)" inst)))))

@@ -98,6 +98,39 @@
   (should (null (scrutiny-agent--arch-asset "Darwin" "arm64")))
   (should (null (scrutiny-agent--arch-asset "Linux" "riscv64"))))
 
+(ert-deftest scrutiny-agent-receive-script ()
+  (let ((gz (scrutiny-agent--receive-script "$HOME/.x" "agent-1-x86_64" 1234 t
+                                            "cafe"))
+        (raw (scrutiny-agent--receive-script "$HOME/.x" "agent-1-x86_64" 1234
+                                             nil "cafe")))
+    ;; One line: ready marker, exact-length read, then the hash-gated
+    ;; install, so nothing need follow the bytes until it answers.
+    (should-not (string-search "\n" gz))
+    (should (string-search "echo \"__SCRA_RECV__ OK\"; head -c 1234 | gzip -dc >" gz))
+    (should (string-search "__SCRA_INST__" gz))
+    (should (string-search "cafe" gz))
+    (should (string-search "head -c 1234 > " raw))
+    (should-not (string-search "gzip" raw))))
+
+(ert-deftest scrutiny-agent-install-state-reports-the-tools ()
+  ;; Run the real script: this host has head -c and gzip.
+  (let ((dir (make-temp-file "scra-st" t)))
+    (unwind-protect
+        (should (equal (with-temp-buffer
+                         (call-process "sh" nil t nil "-c"
+                                       (scrutiny-agent--bootstrap-script
+                                        dir "agent-1-x86_64" "cafe"))
+                         (string-trim (buffer-string)))
+                       "__SCRA_ST__ MISSING hc gz"))
+      (delete-directory dir t))))
+
+(ert-deftest scrutiny-agent-send-bytes-in-small-pieces ()
+  (let ((sent nil))
+    (cl-letf (((symbol-function 'process-send-string)
+               (lambda (_p s) (push s sent))))
+      (scrutiny-agent--send-bytes 'proc (make-string 10000 ?x)))
+    (should (equal (mapcar #'length (nreverse sent)) '(4096 4096 1808)))))
+
 (ert-deftest scrutiny-agent-bootstrap-scripts ()
   (let ((st (scrutiny-agent--bootstrap-script "$HOME/.x" "agent-1-x86_64"
                                               "cafe")))
@@ -557,6 +590,49 @@ EXISTING.  Returns (APP-FILE-AFTER ROOTS WARNINGS)."
                  (concat (expand-file-name scrutiny-agent-config-name install)
                          ":2: unknown language 'cobol'")
                  (car warnings)))))))
+
+(defun scrutiny-agent-tests--install-with (wrap)
+  "Connect to a fresh install dir with `scrutiny-agent--send-binary'
+wrapped by WRAP; check the installed binary is the local one."
+  (let* ((bin (getenv "SCRUTINY_AGENT_BIN"))
+         (install (make-temp-file "scra-send" t))
+         (scrutiny-agent-default-config nil)
+         (scrutiny-agent-hosts
+          `(("send" :transport "sh" :install-dir ,install :local-binary ,bin)))
+         (original (symbol-function 'scrutiny-agent--send-binary)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'scrutiny-agent--send-binary)
+                   (lambda (&rest args) (apply wrap original args))))
+          (should (scrutiny-agent-connect "send"))
+          (let ((installed (directory-files install t "^scrutiny-agent-")))
+            (should (= (length installed) 1))
+            (should (equal (scrutiny-agent--file-sha256 (car installed))
+                           (scrutiny-agent--file-sha256 bin)))))
+      (scrutiny-agent-disconnect "send")
+      (delete-directory install t))))
+
+(ert-deftest scrutiny-agent-installs-gzipd-with-head ()
+  :tags '(integration)
+  (skip-unless (getenv "SCRUTINY_AGENT_BIN"))
+  (let ((seen nil))
+    (scrutiny-agent-tests--install-with
+     (lambda (f &rest args) (setq seen (nth 7 args)) (apply f args)))
+    (should (equal seen '("hc" "gz")))))
+
+(ert-deftest scrutiny-agent-installs-raw-without-local-gzip ()
+  :tags '(integration)
+  (skip-unless (getenv "SCRUTINY_AGENT_BIN"))
+  (cl-letf (((symbol-function 'scrutiny-agent--gzip-bytes) #'ignore))
+    (scrutiny-agent-tests--install-with (lambda (f &rest args) (apply f args)))))
+
+(ert-deftest scrutiny-agent-installs-by-heredoc-without-head-c ()
+  :tags '(integration)
+  (skip-unless (getenv "SCRUTINY_AGENT_BIN"))
+  ;; A host whose head has no -c: the old base64 heredoc, slower but
+  ;; still correct.
+  (scrutiny-agent-tests--install-with
+   (lambda (f proc state name binary hash bname dir _tools)
+     (funcall f proc state name binary hash bname dir nil))))
 
 (ert-deftest scrutiny-agent-config-is-not-resent-when-unchanged ()
   :tags '(integration)
