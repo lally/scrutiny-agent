@@ -100,9 +100,15 @@ void testFamilies() {
               serverFamilyFromName("JavaScript") == "typescript" &&
               serverFamilyFromName("ts") == "typescript",
           "JavaScript and TypeScript are one server");
-    for (const char* n : {"rust", "python", "go", "swift", "java"})
+    for (const char* n : {"rust", "python", "go", "swift", "java", "kotlin", "ruby", "haskell"})
         CHECK(serverFamilyFromName(n) == n, std::string(n) + " is its own");
-    CHECK(serverFamilyFromName("kotlin").empty(), "no server, no name");
+    CHECK(serverFamilyFromName("kt") == "kotlin" && serverFamilyFromName("RB") == "ruby" &&
+              serverFamilyFromName("hs") == "haskell",
+          "the file extensions are accepted as names");
+    CHECK(serverFamilyName(Language::Kotlin) == "kotlin" && serverFamilyName(Language::Ruby) == "ruby" &&
+              serverFamilyName(Language::Haskell) == "haskell",
+          "each of the three is its own family");
+    CHECK(serverFamilyFromName("php").empty(), "no server, no name");
     CHECK(serverFamilyName(Language::C) == "cpp" && serverFamilyName(Language::JavaScript) ==
                                                          "typescript",
           "a language maps to its family");
@@ -114,11 +120,11 @@ void testApplyRejectsMalformedLines() {
     std::string err;
     CHECK(!apply(s, "", "lsp-server", "/x", &err) && err.find("<language>") != std::string::npos,
           "a missing language says how to write the line: " + err);
-    CHECK(!apply(s, "", "lsp-server kotlin", "/x", &err) &&
-              err.find("kotlin") != std::string::npos && err.find("cpp") != std::string::npos,
+    CHECK(!apply(s, "", "lsp-server cobol", "/x", &err) &&
+              err.find("cobol") != std::string::npos && err.find("cpp") != std::string::npos,
           "an unknown language is named, with the accepted ones: " + err);
     CHECK(!apply(s, "", "lsp-server cpp extra", "/x", &err), "two languages is malformed");
-    CHECK(!apply(s, "", "lsp-flags cpp", "/x", &err), "only the two settings");
+    CHECK(!apply(s, "", "lsp-flags cpp", "/x", &err), "only the three settings");
     CHECK(!apply(s, "", "lsp-args cpp", "'open", &err) && err.find("lsp-args cpp") == 0,
           "an unsplittable value names the setting: " + err);
     CHECK(s.empty(), "nothing malformed was kept");
@@ -177,6 +183,89 @@ void testResolveGlobalAndSections() {
     apply(later, "", "lsp-server rust", "/b");
     CHECK(later.resolve(Language::Rust, src.string()).command == Words({"/b"}),
           "a later line for the same scope replaces an earlier one");
+}
+
+void testTimeSettings() {
+    TempHome home;
+    const fs::path src = home.dir.path / "src";
+    fs::create_directories(src / "big" / "sub");
+    fs::create_directories(src / "other");
+    const auto busy = static_cast<size_t>(TimeSetting::BusyRetry);
+    std::string err;
+
+    // The five names and what each is without a setting.
+    const std::vector<std::pair<std::string, int>> expected = {
+        {"lsp-busy-retry", 180}, {"lsp-quiet-retry", 5}, {"lsp-start-timeout", 120},
+        {"lsp-request-timeout", 30}, {"lsp-prepare-timeout", 60}};
+    CHECK(timeSettings().size() == expected.size(), "five time settings");
+    const ResolvedServerSettings unset = ServerSettings().resolve(Language::Haskell, src.string());
+    for (size_t i = 0; i < expected.size(); ++i) {
+        const auto& t = timeSettings()[i];
+        CHECK(static_cast<size_t>(t.id) == i && expected[i].first == t.key &&
+                  expected[i].second == t.defaultSeconds,
+              "name and built-in value of " + expected[i].first);
+        CHECK(ServerSettings::isSettingKey(expected[i].first + " haskell"), expected[i].first + " is a setting");
+        CHECK(unset.times[i].seconds == 0 && unset.times[i].origin.empty() &&
+                  unset.seconds(t.id) == expected[i].second,
+              expected[i].first + " unset: nothing recorded, the built-in value in force");
+        // Each is its own setting: setting one leaves the other four alone.
+        ServerSettings one;
+        CHECK(apply(one, "", expected[i].first + " go", "77"), "set " + expected[i].first);
+        const auto r = one.resolve(Language::Go, src.string());
+        for (size_t j = 0; j < expected.size(); ++j) {
+            CHECK(r.seconds(timeSettings()[j].id) == (i == j ? 77 : expected[j].second),
+                  expected[i].first + " changes only itself (" + expected[j].first + ")");
+        }
+        CHECK(r.command.empty() && r.extraArgs.empty(), "and neither the command nor the flags");
+        const auto j = r.toJson();
+        CHECK(j["times"].size() == 1 && j["times"][expected[i].first]["seconds"] == 77 &&
+                  j["times"][expected[i].first]["origin"] == "test.conf:1",
+              "the JSON lists the one that is set, with its origin");
+        for (const char* bad : {"0", "-5", "3m", "1.5", "ten", "90 90", "86401", "9999999999"}) {
+            ServerSettings t2;
+            CHECK(!apply(t2, "", expected[i].first + " go", bad, &err) &&
+                      err.find(expected[i].first + " go") == 0 &&
+                      err.find("86400") != std::string::npos && t2.empty(),
+                  std::string("'") + bad + "' is refused, naming the setting and the range: " + err);
+        }
+    }
+    CHECK(unset.toJson()["times"].is_object() && unset.toJson()["times"].empty(), "no setting: an empty object");
+
+    // The name this replaced is not a setting, and the error lists the real ones.
+    ServerSettings old;
+    CHECK(!ServerSettings::isSettingKey("lsp-wait haskell"), "lsp-wait is not a setting");
+    CHECK(!apply(old, "", "lsp-wait haskell", "600", &err) && err.find("lsp-busy-retry") != std::string::npos &&
+              err.find("lsp-prepare-timeout") != std::string::npos,
+          "and the refusal names the settings there are: " + err);
+
+    // Scoping, as for the command and the flags.
+    ServerSettings s;
+    CHECK(apply(s, "", "lsp-busy-retry hs", "600"), "global, by alias");
+    CHECK(apply(s, "~/src/big", "LSP-Busy-Retry haskell", " 01800 "), "section; case, zeros and spaces are fine");
+    CHECK(apply(s, "~/src/big/sub", "lsp-busy-retry haskell", ""), "an empty value is accepted");
+    CHECK(apply(s, "~/src/big", "lsp-request-timeout haskell", "90"), "a second limit in the section");
+    auto r = s.resolve(Language::Haskell, (src / "other").string());
+    CHECK(r.times[busy].seconds == 600 && r.times[busy].origin == "test.conf:1", "the global value, with its origin");
+    CHECK(r.seconds(TimeSetting::RequestTimeout) == 30, "the section's other limit does not apply outside it");
+    r = s.resolve(Language::Haskell, (src / "big").string());
+    CHECK(r.seconds(TimeSetting::BusyRetry) == 1800 && r.seconds(TimeSetting::RequestTimeout) == 90,
+          "the section's values under it");
+    r = s.resolve(Language::Haskell, (src / "big" / "sub").string());
+    CHECK(r.times[busy].seconds == 0 && r.times[busy].origin.empty() && r.seconds(TimeSetting::BusyRetry) == 180,
+          "an empty value means the built-in one again");
+    CHECK(r.seconds(TimeSetting::RequestTimeout) == 90, "and leaves the section above's other limit");
+    CHECK(s.resolve(Language::Go, (src / "big").string()).seconds(TimeSetting::BusyRetry) == 180,
+          "other languages are untouched");
+
+    ServerSettings edge;
+    CHECK(apply(edge, "", "lsp-start-timeout go", "1") && apply(edge, "/", "lsp-start-timeout go", "86400"),
+          "both ends of the range");
+    CHECK(edge.resolve(Language::Go, src.string()).seconds(TimeSetting::StartTimeout) == 86400, "the top of the range");
+
+    int listed = 0;
+    for (const auto& e : s.toJson())
+        listed += (e["setting"] == "lsp-busy-retry" || e["setting"] == "lsp-request-timeout") ? 1 : 0;
+    CHECK(listed == 4, "the settings list names every time line");
 }
 
 void testExpandSettingPath() {
@@ -366,6 +455,7 @@ int main() {
     testFamilies();
     testApplyRejectsMalformedLines();
     testResolveGlobalAndSections();
+    testTimeSettings();
     testExpandSettingPath();
     testLoadFile();
     testLoadFileSkipsLinesUnderABadSection();

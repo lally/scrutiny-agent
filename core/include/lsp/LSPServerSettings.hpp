@@ -5,6 +5,9 @@
 // <flags>` settings, globally and in `[<path>]` sections that apply to
 // workspaces at or under that path. The agent reads them from its
 // config file; the Mac app from ~/.scrutiny/lsp.conf for local clones.
+// Five more settings, each `<name> <language> = <seconds>`, are the
+// time limits (TimeSetting below): the two retry limits end in the text
+// search answering, the three timeouts in a failure.
 //
 // The command's words come first (a binary, or a wrapper such as
 // `nix develop -c clangd`), then the flags the core always passes
@@ -12,6 +15,7 @@
 // `lsp-args` words, so a repeated flag there overrides a built-in one
 // in servers where the last occurrence wins.
 
+#include <array>
 #include <map>
 #include <string>
 #include <vector>
@@ -49,6 +53,40 @@ bool splitWords(const std::string& text, std::vector<std::string>& out, std::str
 /// trailing slashes are dropped.
 std::string expandSettingPath(const std::string& path);
 
+/// The time limits a language's server runs under. Each is one
+/// setting, in whole seconds from kMinSettingSeconds to
+/// kMaxSettingSeconds, scoped like lsp-server.
+enum class TimeSetting {
+    /// lsp-busy-retry: how long one lookup keeps re-asking a server
+    /// that says it is still loading (a progress item open, build
+    /// output, jdtls importing) before the empty answer stands.
+    BusyRetry = 0,
+    /// lsp-quiet-retry: for how long after its start a server that
+    /// reports nothing still has its empty answers re-asked.
+    QuietRetry,
+    /// lsp-start-timeout: the server's answer to `initialize`.
+    StartTimeout,
+    /// lsp-request-timeout: any single request after that.
+    RequestTimeout,
+    /// lsp-prepare-timeout: generating a compile database (cmake)
+    /// before a C or C++ server starts.
+    PrepareTimeout,
+};
+constexpr int kTimeSettingCount = 5;
+constexpr int kMinSettingSeconds = 1;
+constexpr int kMaxSettingSeconds = 86400;
+
+struct TimeSettingInfo {
+    TimeSetting id;
+    const char* key;      // "lsp-busy-retry"
+    int defaultSeconds;
+};
+/// All five, in TimeSetting order.
+const std::array<TimeSettingInfo, kTimeSettingCount>& timeSettings();
+inline const TimeSettingInfo& timeSettingInfo(TimeSetting which) {
+    return timeSettings()[static_cast<size_t>(which)];
+}
+
 /// One setting's words and where they came from ("<file>:<line>").
 struct ServerSetting {
     std::vector<std::string> words;
@@ -62,6 +100,16 @@ struct ResolvedServerSettings {
     std::string commandOrigin;
     std::vector<std::string> extraArgs;
     std::string argsOrigin;
+    /// The time settings that are set, indexed by TimeSetting;
+    /// seconds 0 (and no origin) means the built-in value.
+    struct Time {
+        int seconds = 0;
+        std::string origin;
+    };
+    std::array<Time, kTimeSettingCount> times;
+
+    /// The limit in force: the configured one, else the built-in.
+    int seconds(TimeSetting which) const;
 
     nlohmann::json toJson() const;
 };
@@ -69,7 +117,7 @@ struct ResolvedServerSettings {
 class ServerSettings {
 public:
     /// True when KEY (as written, any case) is one of these settings,
-    /// i.e. its first word is `lsp-server` or `lsp-args`.
+    /// i.e. its first word is `lsp-server`, `lsp-args` or a time setting.
     static bool isSettingKey(const std::string& key);
 
     /// Apply one `KEY = VALUE` line. SECTION is the enclosing `[path]`
@@ -77,7 +125,9 @@ public:
     /// came from. False with ERR (and nothing changed) for a malformed
     /// key, an unknown language or an unsplittable value. An empty
     /// `lsp-server` value means the built-in server, so a section can
-    /// undo a global override; an empty `lsp-args` value means none.
+    /// undo a global override; an empty `lsp-args` value means none; an
+    /// empty time value means the built-in one. A time setting takes
+    /// whole seconds from kMinSettingSeconds to kMaxSettingSeconds.
     /// A later line for the same scope, setting and language replaces
     /// an earlier one.
     bool apply(const std::string& section, const std::string& key, const std::string& value,
@@ -85,13 +135,13 @@ public:
 
     /// Replace these settings with the file at PATH (the same grammar
     /// as the agent's config, `# comments`, `[path]` sections, but only
-    /// these two settings). A missing file is not an error: FOUND is
+    /// these settings). A missing file is not an error: FOUND is
     /// false and the settings are empty. ERRORS gets one
     /// "<path>:<line>: <reason>" per line that was not applied.
     void loadFile(const std::string& path, bool& found, std::vector<std::string>& errors);
 
     /// The settings that apply to WORKSPACEPATH for LANG: for the
-    /// command and the flags separately, the deepest matching section
+    /// command, the flags and each time limit separately, the deepest matching section
     /// that sets it, else the global setting. Paths are compared after
     /// resolving symlinks, so a clone reached through a link matches.
     ResolvedServerSettings resolve(Language lang, const std::string& workspacePath) const;
@@ -107,6 +157,8 @@ private:
         std::string path;      // expanded; "" = global
         std::map<std::string, ServerSetting> servers;  // family -> command
         std::map<std::string, ServerSetting> args;     // family -> flags
+        // per TimeSetting: family -> one word, seconds (none = built-in)
+        std::array<std::map<std::string, ServerSetting>, kTimeSettingCount> times;
     };
     Scope& scopeFor(const std::string& section);
     std::vector<Scope> scopes_;

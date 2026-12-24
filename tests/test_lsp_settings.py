@@ -154,7 +154,7 @@ def test_a_tunnel_to_a_missing_configured_binary_fails(agent_factory, servers, t
 
 def test_bad_lines_are_reported_not_applied(agent_factory, servers, tmp_path):
     special = workspace_dir(tmp_path, "special")
-    conf = servers.config("lsp-server kotlin = /x\n"
+    conf = servers.config("lsp-server cobol = /x\n"
                           "lsp-args go\n"
                           "lsp-server go = 'unterminated\n"
                           "[%s]\n"
@@ -165,8 +165,8 @@ def test_bad_lines_are_reported_not_applied(agent_factory, servers, tmp_path):
     warnings = agent.hello["config"]["warnings"]
     assert [w.split(": ", 1)[0] for w in warnings] == [
         "%s:%d" % (conf, n) for n in (2, 3, 4, 6, 7, 8)], warnings
-    assert "kotlin" in warnings[0]
-    assert "allow-write" in warnings[3] and "only lsp-server and lsp-args" in warnings[3]
+    assert "cobol" in warnings[0]
+    assert "allow-write" in warnings[3] and "only the lsp-* settings" in warnings[3]
     assert agent.hello["fileSystemAccess"]["writable"] is False, \
         "a non-LSP key under a section is not applied at all"
     assert agent.call("meta.capabilities")["config"]["warnings"] == warnings

@@ -7,6 +7,7 @@
 #include <boost/process.hpp>
 #include <boost/asio.hpp>
 
+#include <cstdlib>
 #include <iostream>
 #include <thread>
 #include <filesystem>
@@ -98,6 +99,20 @@ Process::~Process() {
     stop();
 }
 
+std::string pathWithExecutableDir(const std::string& executable, const std::string& path) {
+    const auto slash = executable.rfind('/');
+    if (slash == std::string::npos || slash == 0) return path;
+    const std::string dir = executable.substr(0, slash);
+    std::size_t start = 0;
+    while (start <= path.size()) {
+        std::size_t end = path.find(':', start);
+        if (end == std::string::npos) end = path.size();
+        if (path.compare(start, end - start, dir) == 0) return path;
+        start = end + 1;
+    }
+    return path.empty() ? dir : dir + ":" + path;
+}
+
 bool Process::start() {
     spdlog::info("[Process] Starting: {}", executable_);
     spdlog::debug("[Process] Working directory: {}", workingDirectory_);
@@ -116,10 +131,15 @@ bool Process::start() {
         std::vector<std::string> args = {executable_};
         args.insert(args.end(), arguments_.begin(), arguments_.end());
 
+        bp::environment env = boost::this_process::environment();
+        const char* inherited = std::getenv("PATH");
+        env["PATH"] = pathWithExecutableDir(executable_, inherited ? inherited : "");
+
         // Start the process
         impl_->child = bp::child(
             bp::exe = executable_,
             bp::args = arguments_,
+            env,
             bp::start_dir = workingDirectory_,
             bp::std_in < impl_->stdinStream,
             bp::std_out > impl_->stdoutStream,

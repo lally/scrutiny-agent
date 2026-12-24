@@ -236,6 +236,97 @@ void testJavaWorkspace() {
               (std::vector<std::string>{"--stdio"}) && first == -1, "ts args");
 }
 
+// Kotlin, Ruby and Haskell: which server is started and with what, and
+// what each needs from the project.
+void testKotlinRubyHaskellWorkspaces() {
+    TempDir t;
+    const std::string ws = t.path.string();
+    auto kotlin = prepareWorkspace(ws, Language::Kotlin, 0);
+    CHECK(!kotlin.crossFileCapable && kotlin.notes.size() == 1 &&
+              kotlin.notes[0].find("build.gradle") != std::string::npos,
+          "kotlin without a build file is explained");
+    auto haskell = prepareWorkspace(ws, Language::Haskell, 0);
+    CHECK(!haskell.crossFileCapable && haskell.notes.size() == 1 &&
+              haskell.notes[0].find("hie.yaml") != std::string::npos,
+          "haskell without a project is explained");
+    CHECK(!hasHaskellProject(ws), "an empty directory is no project");
+    auto ruby = prepareWorkspace(ws, Language::Ruby, 0);
+    CHECK(ruby.crossFileCapable && ruby.source == "server" && ruby.notes.empty(),
+          "ruby needs nothing from the project");
+
+    touch(t.path / "app" / "build.gradle.kts");
+    kotlin = prepareWorkspace(ws, Language::Kotlin, 0);
+    CHECK(kotlin.crossFileCapable && kotlin.source == "package" && kotlin.notes.empty(),
+          "a Gradle build one level down is a kotlin project");
+    touch(t.path / "lib" / "shapes.cabal");
+    CHECK(hasHaskellProject(ws), "a .cabal file one level down");
+    haskell = prepareWorkspace(ws, Language::Haskell, 0);
+    CHECK(haskell.crossFileCapable && haskell.source == "package" && haskell.notes.empty(),
+          "a Cabal package is a haskell project");
+    TempDir stack;
+    touch(stack.path / "stack.yaml");
+    CHECK(hasHaskellProject(stack.path.string()), "stack.yaml at the root");
+    TempDir bare;
+    touch(bare.path / "notes.cabal.txt");
+    touch(bare.path / "src" / "deep" / "x.cabal");
+    CHECK(!hasHaskellProject(bare.path.string()), "not two levels down, not a look-alike name");
+
+    int lock = 7;
+    CHECK(LSPClient::serverArguments(Language::Haskell, ws, lock) == (std::vector<std::string>{"--lsp"}) &&
+              lock == -1, "hls speaks LSP only when told to");
+    CHECK(LSPClient::serverArguments(Language::Kotlin, ws, lock).empty() &&
+              LSPClient::serverArguments(Language::Ruby, ws, lock).empty(),
+          "the kotlin and ruby flags belong to the server chosen, not the language");
+    CHECK(LSPClient::getLanguageId(Language::Kotlin) == "kotlin" &&
+              LSPClient::getLanguageId(Language::Ruby) == "ruby" &&
+              LSPClient::getLanguageId(Language::Haskell) == "haskell", "language ids");
+
+    // Which server: the first installed of two, with its own way of
+    // being started. Only meaningful where the fixed directories the
+    // search always looks in hold none of them.
+    for (const char* dir : {"/usr/local/bin", "/usr/bin", "/opt/homebrew/bin"})
+        for (const char* name : {"kotlin-language-server", "kotlin-lsp", "ruby-lsp", "solargraph",
+                                 "haskell-language-server-wrapper", "haskell-language-server"})
+            if (::access((fs::path(dir) / name).c_str(), X_OK) == 0) return;
+    const std::string oldPath = std::getenv("PATH") ? std::getenv("PATH") : "";
+    const std::string oldHome = std::getenv("HOME") ? std::getenv("HOME") : "";
+    TempDir home;
+    const fs::path bin = home.path / "bin";
+    const auto install = [&](const fs::path& p) {
+        touch(p, "#!/bin/sh\n");
+        fs::permissions(p, fs::perms::owner_all);
+    };
+    ::setenv("HOME", home.path.c_str(), 1);
+    ::setenv("PATH", bin.c_str(), 1);
+    std::string err;
+    auto none = LSPClient::serverCommand(Language::Ruby, ws, err);
+    CHECK(none && none->executable == "ruby-lsp" && none->leadingArgs.empty(),
+          "nothing installed: the recommended server's name, for the error to show");
+    install(bin / "solargraph");
+    auto sg = LSPClient::serverCommand(Language::Ruby, ws, err);
+    CHECK(sg && sg->executable == (bin / "solargraph").string() &&
+              sg->leadingArgs == (std::vector<std::string>{"stdio"}),
+          "solargraph when it is the one installed, started with its stdio subcommand");
+    install(bin / "ruby-lsp");
+    auto rl = LSPClient::serverCommand(Language::Ruby, ws, err);
+    CHECK(rl && rl->executable == (bin / "ruby-lsp").string() && rl->leadingArgs.empty(),
+          "ruby-lsp wins when both are installed");
+    install(bin / "kotlin-lsp");
+    auto kl = LSPClient::serverCommand(Language::Kotlin, ws, err);
+    CHECK(kl && kl->executable == (bin / "kotlin-lsp").string() &&
+              kl->leadingArgs == (std::vector<std::string>{"--stdio"}), "JetBrains' server needs --stdio");
+    install(bin / "kotlin-language-server");
+    auto kls = LSPClient::serverCommand(Language::Kotlin, ws, err);
+    CHECK(kls && kls->executable == (bin / "kotlin-language-server").string() && kls->leadingArgs.empty(),
+          "kotlin-language-server wins when both are installed");
+    install(home.path / ".ghcup" / "bin" / "haskell-language-server-wrapper");
+    auto hls = LSPClient::serverCommand(Language::Haskell, ws, err);
+    CHECK(hls && hls->executable == (home.path / ".ghcup/bin/haskell-language-server-wrapper").string(),
+          "ghcup's directory is searched although it is not on PATH");
+    ::setenv("PATH", oldPath.c_str(), 1);
+    ::setenv("HOME", oldHome.c_str(), 1);
+}
+
 // A server that dies is noticed: what waits on it is told, and writing
 // to it fails instead of looking sent.
 void testProcessExitIsNoticed() {
@@ -246,6 +337,32 @@ void testProcessExitIsNoticed() {
     for (int i = 0; i < 200 && p.isRunning(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     CHECK(!p.isRunning() && !p.write("x"), "a dead process takes no writes");
     p.stop();
+
+    // A server finds the tools installed beside it, whatever the PATH.
+    CHECK(pathWithExecutableDir("/a/bin/hls", "/usr/bin:/bin") == "/a/bin:/usr/bin:/bin", "prepended");
+    CHECK(pathWithExecutableDir("/usr/bin/x", "/bin:/usr/bin") == "/bin:/usr/bin", "already there");
+    CHECK(pathWithExecutableDir("/usr/bin/x", "/usr/bin/extra:/bin") == "/usr/bin:/usr/bin/extra:/bin",
+          "a longer directory is not the same one");
+    CHECK(pathWithExecutableDir("hls", "/bin") == "/bin" && pathWithExecutableDir("/hls", "/bin") == "/bin",
+          "no directory to add");
+    CHECK(pathWithExecutableDir("/a/bin/hls", "") == "/a/bin", "an empty PATH");
+    {
+        TempDir t;
+        const fs::path bin = t.path / "bin";
+        touch(bin / "helper", "#!/bin/sh\necho from-helper > \"$1\"\n");
+        touch(bin / "server", "#!/bin/sh\nhelper \"$1\"\n");
+        fs::permissions(bin / "helper", fs::perms::owner_all);
+        fs::permissions(bin / "server", fs::perms::owner_all);
+        const fs::path out = t.path / "out";
+        Process server((bin / "server").string(), {out.string()}, t.path.string());
+        CHECK(server.start() || !server.isRunning(), "spawned");
+        for (int i = 0; i < 300 && !fs::exists(out); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::string line;
+        std::ifstream(out) >> line;
+        CHECK(line == "from-helper", "the child ran a sibling tool by name: " + line);
+        server.stop();
+    }
 
     Process live("/bin/cat", {}, "/tmp");
     std::atomic<bool> told{false};
@@ -266,6 +383,7 @@ int main() {
     testFindXcodeIndexStore();
     testPrepareWorkspaceReportsWhatIsMissing();
     testJavaWorkspace();
+    testKotlinRubyHaskellWorkspaces();
     testProcessExitIsNoticed();
     if (g_failures == 0) { std::cout << "lsp_workspace_tests: all passed" << std::endl; return 0; }
     std::cerr << "lsp_workspace_tests: " << g_failures << " failure(s)" << std::endl;

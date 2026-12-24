@@ -38,7 +38,10 @@ enum class Language {
     Cpp,
     C,
     Swift,
-    Java
+    Java,
+    Kotlin,
+    Ruby,
+    Haskell
 };
 
 struct LanguageServerConfig {
@@ -271,10 +274,13 @@ public:
     // Check if server is currently indexing
     bool isIndexing() const;
 
-private:
-    // Configuration
+    /// The built-in server for `lang` (the one table of them): its
+    /// executable, absolute when installed, and the arguments that
+    /// executable needs to speak LSP on stdio. nullopt = no server.
     static std::optional<LanguageServerConfig> getServerConfig(Language lang);
     static std::string getLanguageId(Language lang);
+
+private:
 
     // Protocol methods
     LSPError sendInitialize();
@@ -338,6 +344,13 @@ private:
     std::atomic<long long> startedAtMs_{0};
     std::atomic<long long> lastIndexingActivityMs_{0};
     std::atomic<bool> gaveUpWarming_{false};
+    /// The time limits (lsp-busy-retry, lsp-quiet-retry,
+    /// lsp-start-timeout, lsp-request-timeout) in force, in ms: the
+    /// settings' values or the built-in ones. Set by start().
+    std::atomic<int> busyRetryMs_{180000};
+    std::atomic<int> quietRetryMs_{5000};
+    std::atomic<int> startTimeoutMs_{120000};
+    std::atomic<int> requestTimeoutMs_{30000};
     /// jdtls answers requests while it is still importing the project,
     /// from whatever it knows so far: a references query then returns
     /// the open file's own uses, which is neither empty nor right. It

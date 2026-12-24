@@ -134,6 +134,37 @@ std::vector<Rule> rulesFor(Language language, const std::string& name) {
         // A field, local or parameter: the name follows its type.
         r.push_back(rule(R"((?:^|[\s(,])(?!(?:return|new|throw|else|assert|yield|package|import|extends|implements|final|static|public|private|protected|abstract|instanceof|case)\s)[A-Za-z_$][\w$.]*(?:<[^()]*>)?(?:\[\])*(?:\.\.\.)?\s+<NAME>\s*(?:=(?!=)|;|,|\)|:))", name, 1, Rule::NotInComment));
         break;
+    case Language::Kotlin:
+        // "data class", "enum class", "sealed interface", "companion
+        // object" and "annotation class" all end in one of these words.
+        r.push_back(rule(R"(\b(?:class|interface|object|typealias)\s+<NAME>\b)", name, 3, Rule::NotInComment));
+        // fun name(, fun <T> name(, and extension functions: fun String.name(
+        r.push_back(rule(R"(\bfun\s+(?:<[^>]*>\s*)?(?:[\w.<>?, ]*[\w>?]\.)?<NAME>\s*[(<])", name, 2, Rule::NotInComment));
+        r.push_back(rule(R"(\b(?:val|var)\s+(?:[\w.<>?]+\.)?<NAME>\b)", name, 1, Rule::NotInComment));
+        break;
+    case Language::Ruby:
+        r.push_back(rule(R"(^\s*(?:class|module)\s+(?:\w+::)*<NAME>\b)", name, 3));
+        // def name, def self.name, def name? / name! / name=
+        r.push_back(rule(R"(^\s*(?:(?:private|protected|public|private_class_method|module_function)\s+)?def\s+(?:\w+\.)?<NAME>(?![\w]))", name, 2));
+        r.push_back(rule(R"(^\s*attr_(?:reader|writer|accessor)\b.*:<NAME>\b)", name, 2));
+        r.push_back(rule(R"(^\s*(?:define_method|alias_method|alias|scope|delegate)\s*\(?\s*:?<NAME>\b)", name, 2));
+        // A constant, local, instance, class or global variable assigned.
+        r.push_back(rule(R"(^\s*(?:@@?|\$)?<NAME>\s*(?:\|\|)?=(?![=~>]))", name, 1));
+        break;
+    case Language::Haskell:
+        r.push_back(rule(R"(^\s*(?:data|newtype|type(?:\s+family)?|class)\s+(?:.*=>\s*)?<NAME>\b)", name, 3));
+        // A constructor: `data T = Name ...`, or `= Name` / `| Name` on
+        // a line of its own. Constructors are capitalised, and a guard
+        // (`| name x = ...`) starts the same way, so capitals only.
+        if (!name.empty() && std::isupper(static_cast<unsigned char>(name[0]))) {
+            r.push_back(rule(R"(^\s*(?:(?:data|newtype)\b[^=]*)?[=|]\s*<NAME>\b)", name, 2));
+            r.push_back(rule(R"(^\s*(?:data|newtype)\b.*\|\s*<NAME>\b)", name, 2));
+        }
+        // A type signature (top level, in a class or where, or a record
+        // field), then an equation with no signature.
+        r.push_back(rule(R"(^\s*[{,]?\s*<NAME>\s*(?:,\s*[\w']+\s*)*::)", name, 2));
+        r.push_back(rule(R"(^<NAME>\b[^=]*=(?!=))", name, 1));
+        break;
     default:
         r.push_back(rule(R"(\b(?:class|struct|enum|interface|trait|object|record|type|typealias|module|namespace|protocol|actor|union)\s+<NAME>\b)", name, 3));
         r.push_back(rule(R"(\b(?:def|fn|func|function|fun|sub|proc|method|defp|defmacro)\s+<NAME>\b)", name, 2));
@@ -335,6 +366,9 @@ std::vector<std::string> extensionsForSearch(Language language, const std::strin
     case Language::Go:         return {".go"};
     case Language::Rust:       return {".rs"};
     case Language::Java:       return {".java"};
+    case Language::Kotlin:     return {".kt", ".kts"};
+    case Language::Ruby:       return {".rb", ".rake", ".gemspec", ".ru"};
+    case Language::Haskell:    return {".hs", ".lhs", ".hsc"};
     default: {
         const std::string e = lowerExt(requestingFile);
         if (!e.empty()) return {e};

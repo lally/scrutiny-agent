@@ -2,7 +2,7 @@
 
 ;; Author: Lally Singh
 ;; URL: https://github.com/five-rivers/scrutiny-agent
-;; Version: 0.2.7
+;; Version: 0.2.8
 ;; (The package's requirements are declared in scrutiny-agent.el;
 ;; a Package-Requires header outside the main file has no effect.)
 ;; Keywords: tools, languages
@@ -61,11 +61,14 @@ matches a configured scrutiny-agent host needs no entry."
     ((c++-mode c++-ts-mode) . 6)
     ((c-mode c-ts-mode) . 7)
     ((swift-mode swift-ts-mode) . 8)
-    ((java-mode java-ts-mode) . 9))
+    ((java-mode java-ts-mode) . 9)
+    ((kotlin-mode kotlin-ts-mode) . 10)
+    ((ruby-mode ruby-ts-mode enh-ruby-mode) . 11)
+    ((haskell-mode haskell-ts-mode haskell-literate-mode) . 12))
   "Major modes mapped to protocol language ints (docs/protocol.md).
 The agent resolves each int to a server on the remote: rust-analyzer,
 pylsp, typescript-language-server, gopls, clangd, sourcekit-lsp,
-jdtls."
+jdtls, kotlin-language-server, ruby-lsp, haskell-language-server."
   :type '(alist :key-type (repeat symbol) :value-type integer))
 
 (defun scrutiny-agent-eglot--language (mode)

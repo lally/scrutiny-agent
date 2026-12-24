@@ -82,6 +82,9 @@ static impl_lsp::Language toLanguage(GRCLanguage lang) {
         case GRC_LANG_C:          return impl_lsp::Language::C;
         case GRC_LANG_SWIFT:      return impl_lsp::Language::Swift;
         case GRC_LANG_JAVA:       return impl_lsp::Language::Java;
+        case GRC_LANG_KOTLIN:     return impl_lsp::Language::Kotlin;
+        case GRC_LANG_RUBY:       return impl_lsp::Language::Ruby;
+        case GRC_LANG_HASKELL:    return impl_lsp::Language::Haskell;
         default:                  return impl_lsp::Language::Unknown;
     }
 }
@@ -97,6 +100,9 @@ static const char* languageName(GRCLanguage lang) {
         case GRC_LANG_C:          return "C";
         case GRC_LANG_SWIFT:      return "Swift";
         case GRC_LANG_JAVA:       return "Java";
+        case GRC_LANG_KOTLIN:     return "Kotlin";
+        case GRC_LANG_RUBY:       return "Ruby";
+        case GRC_LANG_HASKELL:    return "Haskell";
         default:                  return "Unknown";
     }
 }
@@ -986,83 +992,19 @@ const char* grc_language_id(GRCLanguage language) {
         case GRC_LANG_C:          return "c";
         case GRC_LANG_SWIFT:      return "swift";
         case GRC_LANG_JAVA:       return "java";
+        case GRC_LANG_KOTLIN:     return "kotlin";
+        case GRC_LANG_RUBY:       return "ruby";
+        case GRC_LANG_HASKELL:    return "haskell";
         default:                  return "plaintext";
     }
 }
 
-// Helper to find an executable in common paths
-static std::string findExecutableC(const char* name) {
-    // Common paths to search
-    std::vector<std::string> searchPaths = {
-        "/usr/local/bin",
-        "/usr/bin",
-        "/opt/homebrew/bin",
-        std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/.cargo/bin",
-        std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/.local/bin",
-    };
-
-    // Also check PATH environment variable
-    if (const char* pathEnv = std::getenv("PATH")) {
-        std::string pathStr(pathEnv);
-        std::string::size_type start = 0;
-        std::string::size_type pos;
-        while ((pos = pathStr.find(':', start)) != std::string::npos) {
-            std::string dir = pathStr.substr(start, pos - start);
-            if (!dir.empty()) {
-                searchPaths.push_back(dir);
-            }
-            start = pos + 1;
-        }
-        if (start < pathStr.length()) {
-            searchPaths.push_back(pathStr.substr(start));
-        }
-    }
-
-    // Search for the executable
-    for (const auto& dir : searchPaths) {
-        std::string fullPath = dir + "/" + name;
-        if (access(fullPath.c_str(), X_OK) == 0) {
-            return fullPath;
-        }
-    }
-
-    // Fallback to just the name (rely on PATH)
-    return name;
-}
-
 char* grc_language_server_path(GRCLanguage language) {
-    const char* name = nullptr;
-
-    switch (language) {
-        case GRC_LANG_RUST:
-            name = "rust-analyzer";
-            break;
-        case GRC_LANG_PYTHON:
-            name = "pylsp";
-            break;
-        case GRC_LANG_GO:
-            name = "gopls";
-            break;
-        case GRC_LANG_TYPESCRIPT:
-        case GRC_LANG_JAVASCRIPT:
-            name = "typescript-language-server";
-            break;
-        case GRC_LANG_CPP:
-        case GRC_LANG_C:
-            name = "clangd";
-            break;
-        case GRC_LANG_SWIFT:
-            name = "sourcekit-lsp";
-            break;
-        case GRC_LANG_JAVA:
-            name = "jdtls";
-            break;
-        default:
-            return nullptr;
-    }
-
-    std::string path = findExecutableC(name);
-    return duplicateString(path.c_str());
+    // The client's table is the only one: this function once kept its
+    // own list of names, which a new language had to be added to twice.
+    const auto config = impl_lsp::LSPClient::getServerConfig(toLanguage(language));
+    if (!config) return nullptr;
+    return duplicateString(config->executable.c_str());
 }
 
 char* grc_language_server_args_json(GRCLanguage language, const char* workspace_path,

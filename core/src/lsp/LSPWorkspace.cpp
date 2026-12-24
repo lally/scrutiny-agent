@@ -243,6 +243,22 @@ bool hasJavaProject(const std::string& workspacePath) {
     return false;
 }
 
+bool hasHaskellProject(const std::string& workspacePath) {
+    const auto has = [](const fs::path& dir) {
+        for (const char* f : {"cabal.project", "stack.yaml", "package.yaml", "hie.yaml"})
+            if (isFile(dir / f)) return true;
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(dir, ec))
+            if (e.path().extension() == ".cabal" && e.is_regular_file(ec)) return true;
+        return false;
+    };
+    if (has(workspacePath)) return true;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(workspacePath, ec))
+        if (e.is_directory(ec) && has(e.path())) return true;
+    return false;
+}
+
 std::string javaDataDir(const std::string& workspacePath, int& lockFd) {
     std::string ws = workspacePath;
     while (ws.size() > 1 && ws.back() == '/') ws.pop_back();
@@ -410,6 +426,34 @@ WorkspaceInfo prepareWorkspace(const std::string& workspacePath, Language langua
         }
         break;
     }
+    case Language::Kotlin:
+        // The Kotlin servers read the Gradle or Maven build for the
+        // source sets and the classpath, as jdtls does.
+        if (hasJavaProject(workspacePath)) {
+            info.source = "package";
+            info.crossFileCapable = true;
+        } else {
+            info.notes.push_back(
+                "No build.gradle(.kts), settings.gradle(.kts) or pom.xml at the workspace root or one "
+                "level down: the Kotlin server knows no source sets or dependencies, so answers may be "
+                "missing.");
+        }
+        break;
+    case Language::Haskell:
+        // haskell-language-server asks the build tool (through
+        // hie-bios) how to compile each file; with none it loads files
+        // one at a time with a bare GHC.
+        if (hasHaskellProject(workspacePath)) {
+            info.source = "package";
+            info.crossFileCapable = true;
+        } else {
+            info.notes.push_back(
+                "No *.cabal, cabal.project, stack.yaml, package.yaml or hie.yaml at the workspace root "
+                "or one level down: haskell-language-server cannot tell how the project is built, so "
+                "answers stay within one file.");
+        }
+        break;
+    case Language::Ruby:
     case Language::Rust:
     case Language::Go:
     case Language::Python:

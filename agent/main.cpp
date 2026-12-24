@@ -3250,6 +3250,17 @@ std::string lspInstallHint(int32_t lang) {
         return "install the Eclipse JDT language server so that `jdtls` is on the PATH "
                "(https://github.com/eclipse-jdtls/eclipse.jdt.ls; `brew install jdtls`), and the "
                "Java it needs (21 or newer for current releases)";
+    case GRC_LANG_KOTLIN:
+        return "install a Kotlin language server so that `kotlin-language-server` "
+               "(https://github.com/fwcd/kotlin-language-server; `brew install kotlin-language-server`) "
+               "or JetBrains' `kotlin-lsp` is on the PATH, and a JDK";
+    case GRC_LANG_RUBY:
+        return "install a Ruby language server so that `ruby-lsp` (`gem install ruby-lsp`) or "
+               "`solargraph` (`gem install solargraph`) is on the PATH";
+    case GRC_LANG_HASKELL:
+        return "install haskell-language-server with ghcup (`ghcup install hls`; "
+               "https://www.haskell.org/ghcup/) so that `haskell-language-server-wrapper` is on the "
+               "PATH or in ~/.ghcup/bin, with the GHC the project builds with";
     default:
         return "no language server is configured for this language";
     }
@@ -5221,11 +5232,9 @@ void addHelloFacts(json& hello) {
 }
 
 void handleMetaCapabilities(const Responder& rsp, const json&) {
-    // GRCLanguage in GitReviewCore.h goes UNKNOWN(0) -> JAVA(9); we
-    // skip UNKNOWN. Hardcoded bound mirrors the enum to avoid an
-    // unspecified C-API count.
+    // Every GRCLanguage but UNKNOWN(0).
     json lspBinaries = json::array();
-    for (int i = 1; i <= static_cast<int>(GRC_LANG_JAVA); ++i) {
+    for (int i = 1; i <= static_cast<int>(GRC_LANG_LAST); ++i) {
         char* p = grc_language_server_path(static_cast<GRCLanguage>(i));
         if (p != nullptr) { lspBinaries.push_back(std::string(p)); grc_free_string(p); }
     }
@@ -5848,7 +5857,7 @@ bool applyConfigFile(const std::string& path, StartupOptions& opts) {
             continue;
         }
         if (!section.empty()) {
-            configWarning(where + ": only lsp-server and lsp-args may appear under [" +
+            configWarning(where + ": only the lsp-* settings may appear under [" +
                           section + "]; ignoring " + asciiLower(key));
             continue;
         }
@@ -5931,11 +5940,24 @@ int main(int argc, char** argv) {
                 "                           whole command (`nix develop -c clangd');\n"
                 "                           empty = the built-in one\n"
                 "  lsp-args <lang> = <flags>      flags added after the built-in ones\n"
-                "  [<path>]                 later lsp-server/lsp-args lines apply to\n"
+                "  lsp-busy-retry <lang> = <seconds>  how long a lookup re-asks a\n"
+                "                           server that says it is still loading\n"
+                "                           (default 180)\n"
+                "  lsp-quiet-retry <lang> = <seconds>  for how long after its start\n"
+                "                           a server that reports nothing has\n"
+                "                           empty answers re-asked (default 5)\n"
+                "  lsp-start-timeout <lang> = <seconds>  the server's first\n"
+                "                           answer (default 120)\n"
+                "  lsp-request-timeout <lang> = <seconds>  any later request\n"
+                "                           (default 30)\n"
+                "  lsp-prepare-timeout <lang> = <seconds>  generating a compile\n"
+                "                           database with cmake (default 60)\n"
+                "  [<path>]                 later lsp-* lines apply to\n"
                 "                           workspaces at or under <path> (deepest\n"
-                "                           wins). <lang>: c, cpp, go, java,\n"
-                "                           javascript, python, rust, swift,\n"
-                "                           typescript. Words split like sh; no\n"
+                "                           wins). <lang>: c, cpp, go, haskell,\n"
+                "                           java, javascript, kotlin, python,\n"
+                "                           ruby, rust, swift, typescript. Words\n"
+                "                           split like sh; no\n"
                 "                           expansion.\n"
                 "\n"
                 "Every option has a config-file key of the same name without\n"

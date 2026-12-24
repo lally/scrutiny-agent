@@ -1,6 +1,6 @@
 .\" Manual page for scrutiny-agent(1).
 .\" Format with:  man ./scrutiny-agent.1  (macOS)   or   man -l scrutiny-agent.1  (Linux)
-.TH SCRUTINY-AGENT 1 "2026-12-17" "scrutiny-agent 0.2.7" "User Commands"
+.TH SCRUTINY-AGENT 1 "2026-12-18" "scrutiny-agent 0.2.8" "User Commands"
 .SH NAME
 scrutiny-agent \- remote git, filesystem and LSP backend for Scrutiny
 .SH SYNOPSIS
@@ -636,7 +636,7 @@ Common parameters:
 (the project root),
 .I language
 (an integer: 1 rust, 2 python, 3 javascript, 4 typescript, 5 go,
-6 cpp, 7 c, 8 swift, 9 java),
+6 cpp, 7 c, 8 swift, 9 java, 10 kotlin, 11 ruby, 12 haskell),
 .I filePath
 (absolute on the host, or relative to
 .IR workspacePath )
@@ -648,7 +648,8 @@ and
 .IR character .
 One server session per (workspace, language) is spawned on first use
 (rust-analyzer, pylsp, typescript-language-server, gopls, clangd,
-sourcekit-lsp, jdtls, looked up on
+sourcekit-lsp, jdtls, kotlin-language-server or kotlin-lsp, ruby-lsp or
+solargraph, haskell-language-server-wrapper, looked up on
 .BR PATH ,
 or the command the
 .B lsp\-server
@@ -1145,7 +1146,7 @@ Check a freshly installed binary:
 .nf
 .RS
 $ scrutiny-agent \-\-version
-0.2.7 proto 1
+0.2.8 proto 1
 .RE
 .fi
 .PP

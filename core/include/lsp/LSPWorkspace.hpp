@@ -113,6 +113,11 @@ std::string javaDataDir(const std::string& workspacePath, int& lockFd);
 /// Gradle or Eclipse project file.
 bool hasJavaProject(const std::string& workspacePath);
 
+/// Haskell: whether the root or a directory one level down has a Cabal
+/// or Stack project (*.cabal, cabal.project, stack.yaml, package.yaml)
+/// or an explicit hie.yaml.
+bool hasHaskellProject(const std::string& workspacePath);
+
 /// Run the whole discovery for a language, optionally generating a
 /// compile database (runs cmake; bounded by `generateTimeoutSeconds`,
 /// 0 disables generation). Never throws; everything it could not do

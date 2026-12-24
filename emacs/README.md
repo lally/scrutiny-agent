@@ -175,7 +175,10 @@ is used.
 The config also chooses language servers, for eglot's tunnels and the
 agent's own queries alike. `lsp-server <language>` runs a different
 binary, or a whole wrapper command; `lsp-args <language>` adds flags
-after the ones the agent always passes; under a `[<path>]` line both
+after the ones the agent always passes; five more set time limits in seconds
+(`lsp-busy-retry`, `lsp-quiet-retry`, `lsp-start-timeout`,
+`lsp-request-timeout`, `lsp-prepare-timeout`; scrutiny-agent.conf(5)
+says what each bounds); under a `[<path>]` line they
 apply only to workspaces at or under that path:
 
 ```elisp
@@ -410,7 +413,9 @@ This is the answer to "I just set up a new host; does it work?"
 `scrutiny-agent-eglot-languages` maps major modes to the protocol's
 language table; the agent resolves each to a server binary on the
 remote (see `docs/protocol.md`): rust-analyzer, pylsp,
-typescript-language-server, gopls, clangd, sourcekit-lsp, jdtls. The server
+typescript-language-server, gopls, clangd, sourcekit-lsp, jdtls,
+kotlin-language-server (or kotlin-lsp), ruby-lsp (or solargraph),
+haskell-language-server. The server
 must already be installed on the remote host.
 
 ## Development

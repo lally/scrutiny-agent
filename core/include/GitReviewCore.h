@@ -171,7 +171,13 @@ typedef enum {
     GRC_LANG_C = 7,
     GRC_LANG_SWIFT = 8,
     GRC_LANG_JAVA = 9,
+    GRC_LANG_KOTLIN = 10,
+    GRC_LANG_RUBY = 11,
+    GRC_LANG_HASKELL = 12,
 } GRCLanguage;
+
+// The largest GRCLanguage value, for a caller that walks them all.
+#define GRC_LANG_LAST GRC_LANG_HASKELL
 
 // Cache statistics
 typedef struct {
@@ -470,9 +476,9 @@ char* grc_language_server_args_json(GRCLanguage language, const char* workspace_
 // `lsp-args <language> = <flags>`, globally or in `[<path>]` sections
 // that apply to workspaces at or under that path (the deepest wins,
 // per setting). One process-wide set, used by every client this
-// library starts. Languages: c, cpp, go, java, javascript, python,
-// rust, swift, typescript (c/cpp and javascript/typescript name one
-// server each).
+// library starts. Languages: c, cpp, go, haskell, java, javascript,
+// kotlin, python, ruby, rust, swift, typescript (c/cpp and
+// javascript/typescript name one server each).
 // ----------------------------------------------------------------------------
 
 // True when `key` (one config line's key, any case) is one of these

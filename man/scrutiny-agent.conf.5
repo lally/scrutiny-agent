@@ -1,6 +1,6 @@
 .\" Manual page for scrutiny-agent.conf(5).
 .\" Format with:  man ./scrutiny-agent.conf.5  (macOS)   or   man -l scrutiny-agent.conf.5  (Linux)
-.TH SCRUTINY-AGENT.CONF 5 "2026-12-17" "scrutiny-agent 0.2.7" "File Formats"
+.TH SCRUTINY-AGENT.CONF 5 "2026-12-18" "scrutiny-agent 0.2.8" "File Formats"
 .SH NAME
 scrutiny-agent.conf \- configuration file for scrutiny-agent
 .SH SYNOPSIS
@@ -87,9 +87,11 @@ earlier ones are added to or overridden by it.
 A line
 .BI [ path ]
 starts a section: the
-.B lsp\-server
-and
+.BR lsp\-server ,
 .B lsp\-args
+and time limit
+.RB ( lsp\-busy\-retry
+and the four after it below)
 lines after it, up to the next section or the end of the file, apply
 only to workspaces at or under
 .IR path .
@@ -290,9 +292,12 @@ is one of
 .BR c ,
 .BR cpp ,
 .BR go ,
+.BR haskell ,
 .BR java ,
 .BR javascript ,
+.BR kotlin ,
 .BR python ,
+.BR ruby ,
 .BR rust ,
 .B swift
 and
@@ -312,8 +317,50 @@ sourcekit-lsp).
 Split like
 .BR lsp\-server .
 An empty value means none.
+.TP
+.BI "lsp\-busy\-retry " language " = " seconds
+How long one lookup (definition, references, hover, symbols) keeps
+re-asking a server that says it is still loading before its empty
+answer is taken as final and, for definitions and references, the text
+search answers instead.
+A server says so by keeping a progress item open, by printing build or
+index output, or (jdtls) by not having reported the import finished.
+The default is 180.
+Raise it where the first load is long: haskell-language-server
+building a Cabal project's dependencies, sourcekit-lsp preparing a
+large package.
+.TP
+.BI "lsp\-quiet\-retry " language " = " seconds
+For how long after its start a server that reports nothing at all still
+has its empty answers re-asked, in case it is loading without saying
+so.
+After that an empty answer from a silent server is final at once.
+The default is 5.
+.TP
+.BI "lsp\-start\-timeout " language " = " seconds
+How long the server has to answer its first request.
+Past it the server is not started and lookups in that language fail
+(definitions and references fall back to the text search).
+The default is 120.
+.TP
+.BI "lsp\-request\-timeout " language " = " seconds
+How long the server has to answer any later request.
+Past it that request fails; the server keeps running.
+The default is 30.
+.TP
+.BI "lsp\-prepare\-timeout " language " = " seconds
+How long cmake may take to generate a compile database before a C or
+C++ server starts, when the workspace has none.
+Past it the server starts without one and the workspace note says so.
+The default is 60.
 .PP
-For both, a later line for the same language in the same section
+The five time limits take whole seconds from 1 to 86400; an empty value
+means the default.
+The two retry limits end with the text search answering, the three timeouts
+with a failure.
+Each bounds one thing only: none of them changes another.
+.PP
+For all of these, a later line for the same language in the same section
 replaces an earlier one; the deepest section that sets a key for a
 workspace wins, separately for each key, and a key no section sets
 comes from outside any section.
@@ -520,6 +567,7 @@ A newer clangd everywhere, a wrapper for one tree, and extra flags:
 lsp-server cpp = /opt/llvm-19/bin/clangd
 lsp-args cpp = --header-insertion=never -j=8
 lsp-args java = --jvm-arg=-Xmx4g
+lsp-busy-retry haskell = 900
 
 [~/src/firmware]
 lsp-server cpp = nix develop ./tools -c clangd

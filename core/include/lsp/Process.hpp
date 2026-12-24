@@ -12,6 +12,17 @@
 namespace gitreview {
 namespace lsp {
 
+/// The PATH a child started from `executable` gets: `path` with the
+/// executable's own directory in front, unless it is already there (or
+/// the executable has no directory). A server is found in places that
+/// are not on the PATH of an app started from the Finder (~/.ghcup/bin,
+/// a version manager's shims, /opt/homebrew/bin), and it then looks for
+/// its own tools by name: haskell-language-server-wrapper for `ghc` and
+/// `cabal` beside it, typescript-language-server for `node`. Without
+/// this the wrapper starts, cannot find GHC, and answers every request
+/// "method not found".
+std::string pathWithExecutableDir(const std::string& executable, const std::string& path);
+
 class Process {
 public:
     using OutputCallback = std::function<void(const std::string&)>;

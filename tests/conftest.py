@@ -39,6 +39,9 @@ LANGUAGE_SERVERS = {
     7: ("c", "clangd"),
     8: ("swift", "sourcekit-lsp"),
     9: ("java", "jdtls"),
+    10: ("kotlin", "kotlin-language-server"),
+    11: ("ruby", "ruby-lsp"),
+    12: ("haskell", "haskell-language-server-wrapper"),
 }
 
 

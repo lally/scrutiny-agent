@@ -36,6 +36,7 @@ The file alone (no flag) chooses language servers:
 ```
 lsp-server cpp = /opt/llvm-19/bin/clangd     # a binary, or a whole command
 lsp-args   cpp = --header-insertion=never    # after the built-in flags
+lsp-busy-retry haskell = 900                  # seconds a lookup re-asks a server that is loading
 
 [~/src/firmware]                             # workspaces at or under this path
 lsp-server cpp = nix develop -c clangd
@@ -45,12 +46,25 @@ The server's command line is the `lsp-server` words, then the flags
 the agent always passes (`--stdio`, jdtls's `-data`, clangd's
 `--compile-commands-dir` / `--query-driver`), then the `lsp-args`
 words. Words split like `sh` with no expansion. Languages: `c`/`cpp`
-(one server), `go`, `java`, `javascript`/`typescript` (one server),
-`python`, `rust`, `swift`. The deepest section that sets a key wins,
+(one server), `go`, `haskell`, `java`, `javascript`/`typescript` (one
+server), `kotlin`, `python`, `ruby`, `rust`, `swift`. The deepest section that sets a key wins,
 per key; an empty `lsp-server` means the built-in server. A configured
 binary that does not exist fails every request for that language
 with `LSP_FAILED` naming the line; there is no fallback to the
-built-in server. Only these two keys may appear under a section. The
+built-in server. Five more keys are time limits, each `<key> <language> =
+<seconds>` (whole seconds, 1 to 86400; a bad value is a
+`config.warnings` line). Two are retry limits (empty answers are re-asked every 750 ms until then), after which the empty answer
+stands and the text search answers: `lsp-busy-retry` (default 180), how
+long one lookup keeps re-asking a server that says it is still loading
+(a progress item open, build output, jdtls importing), and
+`lsp-quiet-retry` (default 5), for how long after its start a server
+that reports nothing has its empty answers re-asked. Three are
+timeouts, after which the operation fails: `lsp-start-timeout`
+(default 120) for the server's answer to `initialize`,
+`lsp-request-timeout` (default 30) for any later request, and
+`lsp-prepare-timeout` (default 60) for generating a compile database
+with cmake before a C or C++ server starts. Only these seven keys may
+appear under a section. The
 full grammar is in `man/scrutiny-agent.conf.5`.
 
 The point of a file is that policy lives on the host: it is readable
@@ -576,7 +590,10 @@ tunnel: `1` rust (rust-analyzer), `2` python (pylsp), `3` javascript /
 `4` typescript (typescript-language-server --stdio), `5` go (gopls),
 `6` cpp / `7` c (clangd), `8` swift (sourcekit-lsp), `9` java (jdtls;
 the agent gives it a data directory per workspace under
-`~/.cache/scrutiny/jdtls`). An agent that predates a language answers
+`~/.cache/scrutiny/jdtls`), `10` kotlin (kotlin-language-server, else
+JetBrains' `kotlin-lsp --stdio`), `11` ruby (ruby-lsp, else
+`solargraph stdio`), `12` haskell (haskell-language-server-wrapper
+`--lsp`; `~/.ghcup/bin` is searched too). An agent that predates a language answers
 as if its server were not installed.
 
 | Method | Extra params | Result |
@@ -585,7 +602,7 @@ as if its server were not installed.
 | `lsp.findReferences` | position, `includeDeclaration?` | `{ locations: [...], source, note? }` — same fallback: whole-word occurrences across the workspace's files of that language. |
 | `lsp.hover` | position | `{ hover: { contents, hasRange, range }\|null }` |
 | `lsp.documentSymbols` | — | `{ symbols: [...] }` |
-| `lsp.workspaceInfo` | `workspacePath`, `language` (no file) | `{ language, workspacePath, serverArguments[], compileCommandsDir\|null, indexStorePath\|null, source: "found"\|"generated"\|"package"\|"server"\|"none", crossFileCapable, notes[], serverCommand[], serverSettings: { command[], commandOrigin\|null, extraArgs[], argsOrigin\|null } }` — `serverCommand` is the server's full command line as started and `serverSettings` the `lsp-server` / `lsp-args` settings that applied, each with the `<file>:<line>` it came from (an origin is null, and its list empty, when no setting applied); what the agent found or generated so the server can answer cross-file questions (clangd: a `compile_commands.json`, generated via cmake when a configured build dir or CMakeLists.txt exists; sourcekit-lsp: an Xcode DerivedData index store). `notes` say what is missing and how to fix it; a client shows them when results are empty. Starts the server for the workspace if needed. |
+| `lsp.workspaceInfo` | `workspacePath`, `language` (no file) | `{ language, workspacePath, serverArguments[], compileCommandsDir\|null, indexStorePath\|null, source: "found"\|"generated"\|"package"\|"server"\|"none", crossFileCapable, notes[], serverCommand[], serverSettings: { command[], commandOrigin\|null, extraArgs[], argsOrigin\|null, times: { "<key>": { seconds, origin } } } }` — `serverCommand` is the server's full command line as started and `serverSettings` the `lsp-server` / `lsp-args` settings and the time limits that applied, each with the `<file>:<line>` it came from (an origin is null, and its list empty, when no setting applied; `times` holds only the limits that are set, keyed by setting name); what the agent found or generated so the server can answer cross-file questions (clangd: a `compile_commands.json`, generated via cmake when a configured build dir or CMakeLists.txt exists; sourcekit-lsp: an Xcode DerivedData index store). `notes` say what is missing and how to fix it; a client shows them when results are empty. Starts the server for the workspace if needed. |
 | `lsp.workspaceSymbols` | `query` (no filePath/fileContent) | `{ symbols: [...] }` |
 | `lsp.foldingRange` | — | `{ ranges: [{ startLine, endLine, hasKind, kind }] }` |
 

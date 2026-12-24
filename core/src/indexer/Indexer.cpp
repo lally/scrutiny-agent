@@ -19,7 +19,7 @@ namespace fs = std::filesystem;
 static const std::vector<std::string> DEFAULT_INCLUDE_PATTERNS = {
     "*.rs", "*.py", "*.js", "*.ts", "*.jsx", "*.tsx",
     "*.go", "*.c", "*.cpp", "*.cc", "*.cxx", "*.h", "*.hpp", "*.hxx",
-    "*.swift", "*.java", "*.rb", "*.php"
+    "*.swift", "*.java", "*.rb", "*.php", "*.kt", "*.kts", "*.hs"
 };
 
 static const std::vector<std::string> DEFAULT_EXCLUDE_PATTERNS = {
@@ -501,6 +501,9 @@ std::string Indexer::getLanguageId(const fs::path& path) const {
         {".swift", "swift"},
         {".java", "java"},
         {".rb", "ruby"},
+        {".kt", "kotlin"},
+        {".kts", "kotlin"},
+        {".hs", "haskell"},
         {".php", "php"},
     };
 

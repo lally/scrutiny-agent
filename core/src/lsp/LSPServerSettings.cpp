@@ -19,6 +19,25 @@ namespace {
 const char* const kServerKey = "lsp-server";
 const char* const kArgsKey = "lsp-args";
 
+const TimeSettingInfo* timeSettingForKey(const std::string& setting) {
+    for (const auto& t : timeSettings()) {
+        if (setting == t.key) return &t;
+    }
+    return nullptr;
+}
+
+std::string settingNamesForMessage() {
+    std::string names = std::string(kServerKey) + ", " + kArgsKey;
+    for (const auto& t : timeSettings()) names += std::string(", ") + t.key;
+    return names;
+}
+
+const char* valueShape(const std::string& setting) {
+    if (setting == kServerKey) return "<command>";
+    if (setting == kArgsKey) return "<flags>";
+    return "<seconds>";
+}
+
 std::string lower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -59,6 +78,22 @@ ServerSettings g_settings;
 
 }  // namespace
 
+const std::array<TimeSettingInfo, kTimeSettingCount>& timeSettings() {
+    static const std::array<TimeSettingInfo, kTimeSettingCount> all = {{
+        {TimeSetting::BusyRetry, "lsp-busy-retry", 180},
+        {TimeSetting::QuietRetry, "lsp-quiet-retry", 5},
+        {TimeSetting::StartTimeout, "lsp-start-timeout", 120},
+        {TimeSetting::RequestTimeout, "lsp-request-timeout", 30},
+        {TimeSetting::PrepareTimeout, "lsp-prepare-timeout", 60},
+    }};
+    return all;
+}
+
+int ResolvedServerSettings::seconds(TimeSetting which) const {
+    const int set = times[static_cast<size_t>(which)].seconds;
+    return set > 0 ? set : timeSettingInfo(which).defaultSeconds;
+}
+
 std::string serverFamilyName(Language lang) {
     switch (lang) {
         case Language::Rust:       return "rust";
@@ -70,6 +105,9 @@ std::string serverFamilyName(Language lang) {
         case Language::C:          return "cpp";
         case Language::Swift:      return "swift";
         case Language::Java:       return "java";
+        case Language::Kotlin:     return "kotlin";
+        case Language::Ruby:       return "ruby";
+        case Language::Haskell:    return "haskell";
         default:                   return "";
     }
 }
@@ -78,12 +116,16 @@ std::string serverFamilyFromName(const std::string& name) {
     const std::string n = lower(name);
     if (n == "c" || n == "cpp" || n == "c++") return "cpp";
     if (n == "javascript" || n == "js" || n == "typescript" || n == "ts") return "typescript";
-    if (n == "rust" || n == "python" || n == "go" || n == "swift" || n == "java") return n;
+    if (n == "rust" || n == "python" || n == "go" || n == "swift" || n == "java" ||
+        n == "kotlin" || n == "ruby" || n == "haskell") return n;
+    if (n == "kt") return "kotlin";
+    if (n == "rb") return "ruby";
+    if (n == "hs") return "haskell";
     return "";
 }
 
 std::string serverFamilyNamesForMessage() {
-    return "c, cpp, go, java, javascript, python, rust, swift, typescript";
+    return "c, cpp, go, haskell, java, javascript, kotlin, python, ruby, rust, swift, typescript";
 }
 
 bool splitWords(const std::string& text, std::vector<std::string>& out, std::string& err) {
@@ -144,11 +186,18 @@ std::string expandSettingPath(const std::string& raw) {
 }
 
 nlohmann::json ResolvedServerSettings::toJson() const {
+    // Only the limits that are set: {"lsp-busy-retry": {seconds, origin}}.
+    nlohmann::json set = nlohmann::json::object();
+    for (const auto& t : timeSettings()) {
+        const Time& v = times[static_cast<size_t>(t.id)];
+        if (v.seconds > 0) set[t.key] = {{"seconds", v.seconds}, {"origin", v.origin}};
+    }
     return nlohmann::json{
         {"command", command},
         {"commandOrigin", commandOrigin.empty() ? nlohmann::json(nullptr) : nlohmann::json(commandOrigin)},
         {"extraArgs", extraArgs},
         {"argsOrigin", argsOrigin.empty() ? nlohmann::json(nullptr) : nlohmann::json(argsOrigin)},
+        {"times", set},
     };
 }
 
@@ -157,7 +206,7 @@ bool ServerSettings::isSettingKey(const std::string& key) {
     trim(k);
     const auto sp = k.find_first_of(" \t");
     const std::string first = k.substr(0, sp);
-    return first == kServerKey || first == kArgsKey;
+    return first == kServerKey || first == kArgsKey || timeSettingForKey(first) != nullptr;
 }
 
 ServerSettings::Scope& ServerSettings::scopeFor(const std::string& section) {
@@ -180,13 +229,14 @@ bool ServerSettings::apply(const std::string& section, const std::string& key,
         return false;
     }
     const std::string& setting = keyWords[0];
-    if (setting != kServerKey && setting != kArgsKey) {
-        err = "'" + key + "' is not lsp-server or lsp-args";
+    const TimeSettingInfo* time = timeSettingForKey(setting);
+    if (setting != kServerKey && setting != kArgsKey && time == nullptr) {
+        err = "'" + key + "' is not one of " + settingNamesForMessage();
         return false;
     }
     if (keyWords.size() != 2) {
         err = setting + " needs one language: " + setting + " <language> = " +
-              (setting == kServerKey ? "<command>" : "<flags>") + " (languages: " +
+              valueShape(setting) + " (languages: " +
               serverFamilyNamesForMessage() + ")";
         return false;
     }
@@ -208,8 +258,25 @@ bool ServerSettings::apply(const std::string& section, const std::string& key,
         err = setting + " " + keyWords[1] + ": " + err;
         return false;
     }
+    if (time != nullptr && !s.words.empty()) {
+        // Whole seconds, digits only: "3m", "1.5" and "-1" are refused
+        // by name, never read as some other number.
+        const std::string& w = s.words[0];
+        const bool digits = s.words.size() == 1 && !w.empty() && w.size() <= 6 &&
+                            std::all_of(w.begin(), w.end(),
+                                        [](unsigned char c) { return std::isdigit(c) != 0; });
+        const int seconds = digits ? std::atoi(w.c_str()) : 0;
+        if (!digits || seconds < kMinSettingSeconds || seconds > kMaxSettingSeconds) {
+            err = setting + " " + keyWords[1] + ": '" + value + "' is not a number of seconds from " +
+                  std::to_string(kMinSettingSeconds) + " to " + std::to_string(kMaxSettingSeconds);
+            return false;
+        }
+        s.words[0] = std::to_string(seconds);
+    }
     Scope& scope = scopeFor(trimmedSection);
-    (setting == kServerKey ? scope.servers : scope.args)[family] = std::move(s);
+    auto& slot = time != nullptr ? scope.times[static_cast<size_t>(time->id)]
+                                 : setting == kServerKey ? scope.servers : scope.args;
+    slot[family] = std::move(s);
     return true;
 }
 
@@ -292,6 +359,14 @@ ResolvedServerSettings ServerSettings::resolve(Language lang,
             r.extraArgs = it->second.words;
             r.argsOrigin = it->second.origin;
         }
+        for (size_t i = 0; i < s->times.size(); ++i) {
+            auto it = s->times[i].find(family);
+            if (it == s->times[i].end()) continue;
+            // An empty value puts the built-in limit back for this scope.
+            const bool unset = it->second.words.empty();
+            r.times[i].seconds = unset ? 0 : std::atoi(it->second.words[0].c_str());
+            r.times[i].origin = unset ? "" : it->second.origin;
+        }
     }
     return r;
 }
@@ -312,6 +387,7 @@ nlohmann::json ServerSettings::toJson() const {
         };
         add(kServerKey, s.servers);
         add(kArgsKey, s.args);
+        for (const auto& t : timeSettings()) add(t.key, s.times[static_cast<size_t>(t.id)]);
     }
     return out;
 }

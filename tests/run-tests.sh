@@ -43,5 +43,7 @@ done
 
 # The suite puts the interpreter's bin directory on PATH for the agents
 # it spawns, so a venv-installed pylsp is found without activation.
-exec "${VENV}/bin/python" -m pytest "${targets[@]}" \
+# ${targets[@]+...}: the Mac's bash 3.2 calls an empty array unbound
+# under `set -u`, so naming a test file failed before pytest started.
+exec "${VENV}/bin/python" -m pytest ${targets[@]+"${targets[@]}"} \
     --agent-binary="${AGENT}" "$@"

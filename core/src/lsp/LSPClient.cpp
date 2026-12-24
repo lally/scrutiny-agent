@@ -91,7 +91,11 @@ LSPClient::LSPClient(LSPClient&& other) noexcept
     , nextRequestId_(other.nextRequestId_.load())
     , pendingRequests_(std::move(other.pendingRequests_))
     , openDocuments_(std::move(other.openDocuments_))
-    , outputBuffer_(std::move(other.outputBuffer_)) {
+    , outputBuffer_(std::move(other.outputBuffer_))
+    , busyRetryMs_(other.busyRetryMs_.load())
+    , quietRetryMs_(other.quietRetryMs_.load())
+    , startTimeoutMs_(other.startTimeoutMs_.load())
+    , requestTimeoutMs_(other.requestTimeoutMs_.load()) {
     other.initialized_ = false;
     other.running_ = false;
 }
@@ -111,6 +115,10 @@ LSPClient& LSPClient::operator=(LSPClient&& other) noexcept {
         pendingRequests_ = std::move(other.pendingRequests_);
         openDocuments_ = std::move(other.openDocuments_);
         outputBuffer_ = std::move(other.outputBuffer_);
+        busyRetryMs_ = other.busyRetryMs_.load();
+        quietRetryMs_ = other.quietRetryMs_.load();
+        startTimeoutMs_ = other.startTimeoutMs_.load();
+        requestTimeoutMs_ = other.requestTimeoutMs_.load();
 
         other.initialized_ = false;
         other.running_ = false;
@@ -138,6 +146,13 @@ static std::string findExecutable(const std::string& name) {
         "/opt/homebrew/bin",
         std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/.cargo/bin",
         std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/.local/bin",
+        // Where ghcup puts haskell-language-server and where the Ruby
+        // version managers put a gem's executable: none of them is on
+        // the PATH of an app started from the Finder.
+        std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/.ghcup/bin",
+        std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/.rbenv/shims",
+        std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/.asdf/shims",
+        std::string(std::getenv("HOME") ? std::getenv("HOME") : "") + "/.local/share/mise/shims",
     };
 
     // Also check PATH environment variable
@@ -167,6 +182,16 @@ static std::string findExecutable(const std::string& name) {
 
     // Fallback to just the name (rely on PATH)
     return name;
+}
+
+/// The first candidate that is installed, else the first one by name
+/// (so the "not found" error names the server we recommend).
+static LanguageServerConfig firstInstalled(const std::vector<LanguageServerConfig>& candidates) {
+    for (const auto& c : candidates) {
+        const std::string found = findExecutable(c.executable);
+        if (found != c.executable) return LanguageServerConfig{found, c.arguments};
+    }
+    return candidates.front();
 }
 
 std::optional<LanguageServerConfig> LSPClient::getServerConfig(Language lang) {
@@ -201,6 +226,18 @@ std::optional<LanguageServerConfig> LSPClient::getServerConfig(Language lang) {
         }
         case Language::Java:
             return LanguageServerConfig{findExecutable("jdtls"), {}};
+        // Two servers are in common use for each of Kotlin and Ruby, and
+        // they start differently; the arguments here belong to the
+        // executable, so an lsp-server setting replaces both.
+        case Language::Kotlin:
+            return firstInstalled({{"kotlin-language-server", {}},      // fwcd
+                                   {"kotlin-lsp", {"--stdio"}}});       // JetBrains
+        case Language::Ruby:
+            return firstInstalled({{"ruby-lsp", {}},                    // Shopify
+                                   {"solargraph", {"stdio"}}});
+        case Language::Haskell:
+            return firstInstalled({{"haskell-language-server-wrapper", {}},
+                                   {"haskell-language-server", {}}});
         default:
             return std::nullopt;
     }
@@ -217,6 +254,7 @@ std::optional<LSPClient::ServerCommand> LSPClient::serverCommand(Language lang,
     cmd.extraArgs = cmd.settings.extraArgs;
     if (cmd.settings.command.empty()) {
         cmd.executable = builtin->executable;
+        cmd.leadingArgs = builtin->arguments;
         return cmd;
     }
     const std::string& word = cmd.settings.command.front();
@@ -259,6 +297,10 @@ std::vector<std::string> LSPClient::serverArguments(Language lang, const std::st
             // initialize settings.
             return {"--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false",
                     "-data", javaDataDir(workspacePath, lockFd)};
+        case Language::Haskell:
+            // Both haskell-language-server and its wrapper print a
+            // diagnosis of the project and exit without this.
+            return {"--lsp"};
         default:
             return {};
     }
@@ -275,6 +317,9 @@ std::string LSPClient::getLanguageId(Language lang) {
         case Language::C:          return "c";
         case Language::Swift:      return "swift";
         case Language::Java:       return "java";
+        case Language::Kotlin:     return "kotlin";
+        case Language::Ruby:       return "ruby";
+        case Language::Haskell:    return "haskell";
         default:                   return "plaintext";
     }
 }
@@ -304,7 +349,8 @@ LSPError LSPClient::start() {
     // "Try harder": find or generate the project configuration the
     // server needs to answer cross-file questions, and record what was
     // (not) found so the UI can explain thin results.
-    workspaceInfo_ = prepareWorkspace(workspacePath_, language_);
+    workspaceInfo_ = prepareWorkspace(workspacePath_, language_,
+                                      command->settings.seconds(TimeSetting::PrepareTimeout));
     int dataDirLock = -1;
     for (const auto& a : serverArguments(language_, workspacePath_, dataDirLock)) config->arguments.push_back(a);
     for (const auto& a : workspaceInfo_.serverArguments) config->arguments.push_back(a);
@@ -312,6 +358,17 @@ LSPError LSPClient::start() {
     workspaceInfo_.serverCommand = {config->executable};
     for (const auto& a : config->arguments) workspaceInfo_.serverCommand.push_back(a);
     workspaceInfo_.serverSettings = command->settings.toJson();
+    busyRetryMs_ = 1000 * command->settings.seconds(TimeSetting::BusyRetry);
+    quietRetryMs_ = 1000 * command->settings.seconds(TimeSetting::QuietRetry);
+    startTimeoutMs_ = 1000 * command->settings.seconds(TimeSetting::StartTimeout);
+    requestTimeoutMs_ = 1000 * command->settings.seconds(TimeSetting::RequestTimeout);
+    for (const auto& t : timeSettings()) {
+        const auto& set = command->settings.times[static_cast<size_t>(t.id)];
+        if (set.seconds > 0)
+            workspaceInfo_.notes.push_back(std::string(t.key) + " " + serverFamilyName(language_) + " is " +
+                                           std::to_string(set.seconds) + " s (" + set.origin +
+                                           "); the built-in is " + std::to_string(t.defaultSeconds) + " s.");
+    }
     if (!command->settings.commandOrigin.empty())
         workspaceInfo_.notes.push_back("Server command from lsp-server " + serverFamilyName(language_) +
                                        " (" + command->settings.commandOrigin + ").");
@@ -1139,8 +1196,16 @@ LSPResponse LSPClient::sendRequest(
     // Wait for response with timeout
     std::future<LSPResponse> future = pending->promise.get_future();
 
-    // Use wait_for to add timeout and logging
-    auto status = future.wait_for(std::chrono::seconds(30));
+    // The first answer gets longer: haskell-language-server's wrapper
+    // works out the project's GHC before the real server starts, a JVM
+    // server unpacks itself, and the first start on a machine has cold
+    // caches (it was seen to pass 30 s once and take 5 s ever after). A
+    // server that dies is not waited for: the exit callback ends this.
+    // The two limits are lsp-start-timeout (120 s) and
+    // lsp-request-timeout (30 s).
+    const auto limit = std::chrono::milliseconds(
+        method == "initialize" ? startTimeoutMs_.load() : requestTimeoutMs_.load());
+    auto status = future.wait_for(limit);
     if (status == std::future_status::timeout) {
         spdlog::error("[LSPClient] Timeout waiting for response to  {}", method);
         std::lock_guard<std::mutex> lock(requestsMutex_);
@@ -1572,15 +1637,15 @@ long long nowMs() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 constexpr long long kIndexingActivityWindowMs = 10000;  // activity counts for this long (a single compile step can be slow)
-constexpr long long kStartupGraceMs = 5000;             // silent servers: retry only this long after start
-constexpr int kWarmupRetryBudgetMs = 20000;             // quiet server: never wait longer than this for one query
 // A server that keeps reporting build/index activity (sourcekit-lsp
 // preparing a package on a slow box takes well over a minute the first
 // time) gets this much longer before a query is declared empty. The
 // caller shows a loading state meanwhile; giving up early is what
 // produced "running but returned nothing" for symbols that resolve
-// fine a minute later.
-constexpr int kBusyWarmupRetryBudgetMs = 180000;
+// fine a minute later. That limit is `lsp-busy-retry` (busyRetryMs_, 180 s
+// unless set). A server that reports nothing at all may still be
+// loading: its empty answers are re-asked for `lsp-quiet-retry`
+// (quietRetryMs_, 5 s unless set) after its start and no longer.
 constexpr int kWarmupRetrySleepMs = 750;
 }  // namespace
 
@@ -1596,20 +1661,20 @@ bool LSPClient::isWarmingUp() const {
     const long long last = lastIndexingActivityMs_.load();
     if (last != 0 && now - last < kIndexingActivityWindowMs) return true;
     const long long started = startedAtMs_.load();
-    return started != 0 && last == 0 && now - started < kStartupGraceMs;
+    return started != 0 && last == 0 && now - started < quietRetryMs_.load();
 }
 
 void LSPClient::waitForProject() {
-    const long long deadline = nowMs() + kBusyWarmupRetryBudgetMs;
+    const long long deadline = nowMs() + busyRetryMs_.load();
     while (!projectReady_ && nowMs() < deadline && process_ && process_->isRunning())
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
 }
 
 LSPError LSPClient::withWarmupRetry(const std::function<LSPError(bool&)>& attempt) {
-    waitForProject();
+    // One budget for the lookup, the wait for jdtls's import included.
     const long long start = nowMs();
-    const long long quietDeadline = start + kWarmupRetryBudgetMs;
-    const long long busyDeadline = start + kBusyWarmupRetryBudgetMs;
+    const long long busyDeadline = start + busyRetryMs_.load();
+    waitForProject();
     int tries = 0;
     gaveUpWarming_ = false;
     while (true) {
@@ -1625,11 +1690,13 @@ LSPError LSPClient::withWarmupRetry(const std::function<LSPError(bool&)>& attemp
         const long long now = nowMs();
         // Busy servers (progress token / build output within the activity
         // window) get the long budget; a quiet one only the short.
-        const bool busy = activeProgressTokens_.load() > 0 ||
+        const bool busy = (language_ == Language::Java && !projectReady_) ||
+                          activeProgressTokens_.load() > 0 ||
                           (lastIndexingActivityMs_.load() != 0 &&
                            now - lastIndexingActivityMs_.load() < kIndexingActivityWindowMs);
-        const long long deadline = busy ? busyDeadline : quietDeadline;
-        if (!warming || now >= deadline) {
+        // A quiet server is only "warming" inside lsp-quiet-retry of its
+        // start, which is its own bound.
+        if (!warming || (busy && now >= busyDeadline)) {
             if (tries > 1)
                 spdlog::info("[LSPClient] still empty after {} warm-up tries ({} ms, server {})", tries,
                              now - start, warming ? "still busy" : "quiet");
